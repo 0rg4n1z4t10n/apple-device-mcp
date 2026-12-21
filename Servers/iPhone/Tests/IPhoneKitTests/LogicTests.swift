@@ -168,6 +168,7 @@ final class TextMatchTests: XCTestCase {
         XCTAssertEqual(TextRecognizer.match("settings", in: items)?.box.y, 0)
         XCTAssertEqual(TextRecognizer.match("generalement", in: items)?.box.y, 200)
         XCTAssertNil(TextRecognizer.match("wifi", in: items))
+        XCTAssertEqual(TextRecognizer.match("wi-fi", in: [item("Wi\u{2010}Fi", 0, 7)])?.box.y, 7)
     }
 
     func testReadingOrder() {

@@ -135,7 +135,7 @@ final class ToolTests: XCTestCase {
         _ = await tools.call(name: "iphone_screenshot", arguments: [:])
         let r = await tools.call(name: "iphone_scroll", arguments: ["direction": "down"])
         XCTAssertFalse(r.isError, text(r))
-        let (a, b) = phone.drags.last!
+        guard let (a, b) = phone.drags.last else { return XCTFail("no drag") }
         XCTAssertGreaterThan(a.y, b.y, "scrolling down drags the finger up")
         XCTAssertEqual(a.x, 0.5, accuracy: 0.001)
 
@@ -178,7 +178,7 @@ final class ToolTests: XCTestCase {
 
         let t = await tools.call(name: "iphone_tap_text", arguments: ["text": "wi-fi"])
         XCTAssertFalse(t.isError, text(t))
-        let p = phone.taps.last!
+        guard let p = phone.taps.last else { return XCTFail("no tap: \(text(t))") }
         // "Wi-Fi" is drawn with its baseline at y = 300 of 600 points, starting at x = 40.
         XCTAssertEqual(p.y, 0.48, accuracy: 0.04)
         XCTAssertGreaterThan(p.x, 40.0 / 300)

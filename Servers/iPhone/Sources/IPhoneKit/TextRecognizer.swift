@@ -56,6 +56,10 @@ public enum TextRecognizer {
 
     /// Finds the item that best matches `query`: exact (ignoring case and spacing) beats
     /// starts-with beats contains. `index` picks among equally good matches, in reading order.
+    static func lettersAndDigits(_ s: String) -> String {
+        String(s.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+
     public static func match(_ query: String, in items: [TextItem], index: Int = 0) -> TextItem? {
         func norm(_ s: String) -> String {
             s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
@@ -63,7 +67,13 @@ public enum TextRecognizer {
         }
         let q = norm(query)
         guard !q.isEmpty else { return nil }
-        let tiers: [(String) -> Bool] = [{ $0 == q }, { $0.hasPrefix(q) }, { $0.contains(q) }]
+        // OCR often reads punctuation differently (dashes, quotes), so letters and digits alone
+        // are compared last.
+        let qa = lettersAndDigits(q)
+        let tiers: [(String) -> Bool] = [
+            { $0 == q }, { $0.hasPrefix(q) }, { $0.contains(q) },
+            { !qa.isEmpty && lettersAndDigits($0) == qa }, { !qa.isEmpty && lettersAndDigits($0).contains(qa) },
+        ]
         for tier in tiers {
             let hits = items.filter { tier(norm($0.text)) }
             if !hits.isEmpty { return index < hits.count ? hits[index] : nil }

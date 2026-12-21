@@ -16,6 +16,7 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
     private var deviceID: String?
     private var latest: CVPixelBuffer?
     private var latestAt = Date.distantPast
+    private var frameTotal = 0
     private let ciContext = CIContext()
     private static var optedIn = false
 
@@ -108,6 +109,14 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
         deviceID = device.uniqueID
     }
 
+    /// Frames received since the capture started.
+    public var frameCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return frameTotal
+    }
+
+    public var isCapturing: Bool { session?.isRunning ?? false }
+
     public func stop() {
         session?.stopRunning()
         session = nil
@@ -129,6 +138,7 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
         lock.lock()
         latest = pb
         latestAt = Date()
+        frameTotal += 1
         lock.unlock()
     }
 

@@ -153,6 +153,8 @@ public final class SmartDriver: PhoneDriver {
     let deviceQuery: String?
     private(set) var chosen: PhoneDriver?
     private(set) var choiceNote: String?
+    /// Set when the phone turned CoreDevice remote control down (for example iOS 26).
+    private(set) var coreDeviceRuledOut: String?
 
     public init(coreDevice: CoreDeviceDriver?, wda: NativeDriver?, devicectl: Devicectl, device: String?) {
         self.coreDevice = coreDevice
@@ -171,9 +173,12 @@ public final class SmartDriver: PhoneDriver {
     public func resolve() async throws -> PhoneDriver {
         if let chosen { return chosen }
         var reasons: [String] = []
-        if let cd = coreDevice {
+        if let ruledOut = coreDeviceRuledOut {
+            reasons.append("Device Hub input service: \(ruledOut)")
+        } else if let cd = coreDevice {
             if CoreDeviceDriver.frameworkAvailable {
                 do {
+                    try cd.checkSupported()
                     _ = try cd.socket(CoreDeviceHIDWire.digitizerFeature)
                     chosen = cd
                     choiceNote = "Using Device Hub's input service over CoreDevice."
@@ -206,7 +211,20 @@ public final class SmartDriver: PhoneDriver {
     }
 
     func with<T>(_ op: (PhoneDriver) async throws -> T) async throws -> T {
-        try await op(try await resolve())
+        do {
+            return try await op(try await resolve())
+        } catch let e as RemoteControlUnavailable {
+            // The phone turned Device Hub input down; switch to WebDriverAgent if it's there.
+            guard chosen === coreDevice, coreDevice != nil else { throw ToolError(e.description) }
+            coreDevice?.releaseStream()
+            coreDeviceRuledOut = e.description
+            chosen = nil
+            do {
+                return try await op(try await resolve())
+            } catch {
+                throw ToolError("\(e.description) \(error)")
+            }
+        }
     }
 
     public func status() async -> [String: JSONValue] {

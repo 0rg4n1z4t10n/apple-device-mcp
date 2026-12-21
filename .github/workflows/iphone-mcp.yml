@@ -217,6 +217,9 @@ jobs:
           xcrun devicectl device pasteboard copy --help | head -20 || true
           xcrun devicectl device info processes --help | head -10
           xcrun devicectl device process terminate --help | head -10
+          # The tunnel keepalive the server runs while touches are in use.
+          xcrun devicectl device notification observe --help | tee /tmp/observe.txt | head -30
+          grep -q -- "--session-timeout" /tmp/observe.txt && echo "observe --session-timeout: present"
 
   artifact:
     needs: [build, wda]

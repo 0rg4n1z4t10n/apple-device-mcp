@@ -5,19 +5,103 @@ import MCPKit
 /// Controls the phone the way Xcode 27's Device Hub does: touch, button and keyboard events go
 /// to the phone's own HID daemon over CoreDevice's developer connection, screenshots come from
 /// `devicectl device capture screenshot`, and apps launch through `devicectl`. Nothing is
-/// installed on the phone. Needs Xcode 27 on the Mac and, on the phone, Developer Mode and the
-/// Xcode 27 Developer Disk Image (iOS 27; iOS 26.6 works for touch and keys).
+/// installed on the phone. Needs Xcode 27 on the Mac and, on the phone, iOS 27 with Developer
+/// Mode and the Xcode 27 Developer Disk Image (iOS 26 refuses remote control with error 9021).
+/// Touches and typing only register while a Device Hub picture stream is held open, so the driver
+/// opens one before the first touch and closes it after `streamIdleSeconds` without input.
 public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
     public let name = "coredevice"
     let devicectl: Devicectl
     let deviceQuery: String?
     private var device: DeviceInfo?
     private var sockets: [String: CoreDeviceHIDSocket] = [:]
+    private var gate: MediaStreamGate?
+    private let gateLock = NSLock()
+    private var lastInput = Date()
+    private var idleTimer: DispatchSourceTimer?
+    private let keepAlive: TunnelKeepAlive
+    public var streamIdleSeconds: TimeInterval = 120
+    /// Pause after the stream starts, before the phone accepts touches (backboardd re-matches the
+    /// input surfaces asynchronously; pymobiledevice3 measured up to 0.4 s on an iPhone 11).
+    public var streamSettleSeconds: Double = 0.6
 
     public init(devicectl: Devicectl, device: String?) {
         self.devicectl = devicectl
         self.deviceQuery = device
+        self.keepAlive = TunnelKeepAlive(xcrun: devicectl.xcrun)
     }
+
+    /// Major iOS version, if devicectl reported one.
+    static func majorVersion(_ v: String?) -> Int? {
+        guard let v, let first = v.split(separator: ".").first else { return nil }
+        return Int(first)
+    }
+
+    /// Throws `RemoteControlUnavailable` for phones that can't take remote input this way.
+    public func checkSupported() throws {
+        let d = try resolveDevice()
+        if let major = Self.majorVersion(d.osVersion), major < 27 {
+            throw RemoteControlUnavailable("\(d.name) runs iOS \(d.osVersion ?? "?"); Device Hub's remote control needs iOS 27.")
+        }
+    }
+
+    /// The picture stream that unlocks touch and keyboard input, started if needed.
+    func ensureStream() throws {
+        gateLock.lock(); defer { gateLock.unlock() }
+        lastInput = Date()
+        if let gate, gate.isRunning { return }
+        try checkSupported()
+        gate?.stop()
+        gate = nil
+        // Fresh device info: the tunnel address changes whenever the tunnel is rebuilt.
+        var d = try devicectl.resolve(deviceQuery ?? device?.identifier)
+        keepAlive.ensure(device: d.identifier)
+        if d.tunnelIPAddress == nil {
+            devicectl.warmUp(device: d)
+            d = try devicectl.resolve(deviceQuery ?? d.identifier)
+        }
+        device = d
+        guard let address = d.tunnelIPAddress else {
+            throw ToolError("\(d.name) has no developer tunnel to this Mac right now. Unlock it and keep it on USB or the same Wi-Fi.")
+        }
+        let g = MediaStreamGate(deviceIdentifier: d.identifier, deviceAddress: address)
+        do {
+            try g.start()
+        } catch let e as CoreDeviceServiceError where e.tunnelNotConnected {
+            devicectl.warmUp(device: d)
+            try g.start()
+        }
+        gate = g
+        Thread.sleep(forTimeInterval: streamSettleSeconds)
+        startIdleTimer()
+    }
+
+    func startIdleTimer() {
+        guard idleTimer == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+        t.schedule(deadline: .now() + 15, repeating: 15)
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            if Date().timeIntervalSince(self.lastInput) > self.streamIdleSeconds {
+                self.releaseStream()
+            }
+        }
+        t.resume()
+        idleTimer = t
+    }
+
+    /// Ends the picture stream so the phone stops showing remote control.
+    public func releaseStream() {
+        gateLock.lock(); defer { gateLock.unlock() }
+        gate?.stop()
+        gate = nil
+        keepAlive.stop()
+        idleTimer?.cancel()
+        idleTimer = nil
+    }
+
+    /// For the self-check: the current stream, if any.
+    public var streamGate: MediaStreamGate? { gate }
 
     public static var frameworkAvailable: Bool { CoreDevicePrivateAPI.shared != nil }
 
@@ -76,6 +160,7 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
     }
 
     func digitizer(_ p: Point, _ e: CoreDeviceHIDWire.DigitizerEvent, edge: UInt64 = 0) throws {
+        try ensureStream()
         var m = CoreDeviceHIDWire.digitizer(x: p.x, y: p.y, event: e)
         if edge != 0, var payload = m["payload"] as? [String: Any] {
             payload["edge"] = edge
@@ -92,6 +177,7 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
     }
 
     func keyboard(_ pressed: [UInt8]) throws {
+        try ensureStream()
         try send(CoreDeviceHIDWire.universalFeature,
                  CoreDeviceHIDWire.uhidSend(report: CoreDeviceHIDWire.keyboardReport(pressed: pressed),
                                             serviceID: CoreDeviceHIDWire.keyboardServiceID))
@@ -113,6 +199,11 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
             s["device"] = d.json
             _ = try socket(CoreDeviceHIDWire.digitizerFeature)
             s["inputService"] = "connected"
+            if let gate, gate.isRunning {
+                s["pictureStream"] = .string("open (\(gate.packets) packets received)")
+            } else {
+                s["pictureStream"] = "closed (opens with the next touch)"
+            }
         } catch {
             s["inputService"] = .string(String(describing: error))
         }

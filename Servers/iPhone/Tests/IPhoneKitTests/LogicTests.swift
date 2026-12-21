@@ -339,3 +339,79 @@ final class CoreDeviceWireTests: XCTestCase {
         print("CoreDevice usable here: \(CoreDeviceDriver.frameworkAvailable)")
     }
 }
+
+final class MediaStreamTests: XCTestCase {
+    func testTunnelPrefix() {
+        XCTAssertEqual(TunnelAddress.prefix(ofDeviceAddress: "fdd2:1234:abcd:9::1"), "fdd2:1234:abcd:9")
+        XCTAssertEqual(TunnelAddress.prefix(ofDeviceAddress: "FDD2:1::1%utun4"), "fdd2:1")
+        XCTAssertNil(TunnelAddress.prefix(ofDeviceAddress: "192.168.1.2"))
+    }
+
+    func testPicksMacEndOfTunnel() {
+        let interfaces = [
+            TunnelAddress.Interface(name: "en0", address: "fdd2:1234::2"),
+            TunnelAddress.Interface(name: "utun3", address: "fe80::1%utun3"),
+            TunnelAddress.Interface(name: "utun7", address: "fdd2:1234::1"),
+            TunnelAddress.Interface(name: "utun8", address: "FDD2:1234::2%utun8"),
+        ]
+        let pick = TunnelAddress.pick(deviceAddress: "fdd2:1234::1", from: interfaces)
+        XCTAssertEqual(pick, TunnelAddress.Interface(name: "utun8", address: "fdd2:1234::2"))
+        XCTAssertNil(TunnelAddress.pick(deviceAddress: "fdd2:9999::1", from: interfaces))
+    }
+
+    func testStartInputShape() {
+        let id = UUID()
+        let input = MediaStreamGate.startInput(receiverIP: "fdd2::2", receiverPort: 50123, senderIP: "fdd2::1",
+                                               offer: Data([1, 2, 3]), sessionID: id)
+        XCTAssertEqual(input["receiverPort"] as? UInt64, 50123)
+        XCTAssertEqual(input["type"] as? String, "video")
+        XCTAssertEqual(input["direction"] as? String, "output")
+        XCTAssertEqual(input["clientSupportedFeatures"] as? UInt64, 972)
+        let options = input["options"] as? [String: Any]
+        let session = options?["avcMediaStreamOptionClientSessionID"] as? [String: Any]
+        XCTAssertEqual(session?["uuid"] as? UUID, id)
+        let x = XPCBuild.object(input)
+        XCTAssertEqual(xpc_dictionary_get_uint64(x, "receiverPort"), 50123)
+        let opts = xpc_dictionary_get_dictionary(x, "options")!
+        let sess = xpc_dictionary_get_dictionary(opts, "avcMediaStreamOptionClientSessionID")!
+        let bytes = xpc_dictionary_get_uuid(sess, "uuid")!
+        var t = id.uuid
+        let expected = withUnsafeBytes(of: &t) { Array($0) }
+        XCTAssertEqual(Array(UnsafeBufferPointer(start: bytes, count: 16)), expected)
+    }
+
+    func testActionEnvelope() {
+        let m = CoreDeviceAction.message(action: MediaStreamGate.stopAction, deviceIdentifier: "D", input: ["stopAll": true])
+        let x = XPCBuild.object(m)
+        XCTAssertEqual(String(cString: xpc_dictionary_get_string(x, "CoreDevice.actionIdentifier")!), "com.apple.coredevice.action.mediastreamstop")
+        XCTAssertTrue(xpc_dictionary_get_bool(xpc_dictionary_get_dictionary(x, "CoreDevice.input")!, "stopAll"))
+        XCTAssertEqual(xpc_dictionary_get_int64(x, "CoreDevice.CoreDeviceDDIProtocolVersion"), 1)
+    }
+
+    func testRefusalsPointToTheRightRoute() {
+        let ios26 = CoreDeviceServiceError(domain: "com.apple.dt.CoreDeviceError", code: 9021, message: "remote control requires iOS 27.0")
+        XCTAssertTrue(MediaStreamGate.classify(ios26) is RemoteControlUnavailable)
+        let camera = CoreDeviceServiceError(domain: "com.apple.dt.CoreDeviceError", code: 9022, message: "in use")
+        XCTAssertFalse(MediaStreamGate.classify(camera) is RemoteControlUnavailable)
+        XCTAssertTrue(String(describing: MediaStreamGate.classify(camera)).contains("camera"))
+    }
+
+    func testIOSVersionGate() {
+        XCTAssertEqual(CoreDeviceDriver.majorVersion("27.0.1"), 27)
+        XCTAssertEqual(CoreDeviceDriver.majorVersion("26.3"), 26)
+        XCTAssertNil(CoreDeviceDriver.majorVersion(nil))
+    }
+
+    func testKeepAliveArguments() {
+        let a = TunnelKeepAlive.arguments(device: "ABC", budget: 600)
+        XCTAssertEqual(Array(a.prefix(4)), ["devicectl", "device", "notification", "observe"])
+        XCTAssertTrue(a.contains("--session-timeout"))
+    }
+
+    func testSharingVerdicts() {
+        XCTAssertTrue(SelfCheck.sharingVerdict(usbAlone: true, streamOpened: true, usbFramesDuring: 30, usbStillRunning: true, streamPackets: 200).hasPrefix("Yes"))
+        XCTAssertTrue(SelfCheck.sharingVerdict(usbAlone: true, streamOpened: true, usbFramesDuring: 0, usbStillRunning: false, streamPackets: 200).hasPrefix("No"))
+        XCTAssertTrue(SelfCheck.sharingVerdict(usbAlone: false, streamOpened: true, usbFramesDuring: 0, usbStillRunning: false, streamPackets: 0).hasPrefix("Couldn't"))
+        XCTAssertTrue(SelfCheck.sharingVerdict(usbAlone: true, streamOpened: true, usbFramesDuring: 0, usbStillRunning: true, streamPackets: 50).hasPrefix("Probably"))
+    }
+}

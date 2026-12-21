@@ -168,6 +168,9 @@ enum XPCBuild {
         case let d as Double: return xpc_double_create(d)
         case let data as Data:
             return data.withUnsafeBytes { buf in xpc_data_create(buf.baseAddress, buf.count) }
+        case let u as UUID:
+            var t = u.uuid
+            return withUnsafeBytes(of: &t) { xpc_uuid_create($0.bindMemory(to: UInt8.self).baseAddress!) }
         case let a as [Any]:
             let arr = xpc_array_create_empty()
             for e in a { xpc_array_append_value(arr, object(e)) }
@@ -187,6 +190,7 @@ final class CoreDevicePrivateAPI {
     typealias SetHandler = @convention(c) (OpaquePointer, @convention(block) (xpc_object_t) -> Void) -> Void
     typealias Simple = @convention(c) (OpaquePointer) -> Void
     typealias Send = @convention(c) (OpaquePointer, xpc_object_t) -> Void
+    typealias SendWithReply = @convention(c) (OpaquePointer, xpc_object_t) -> xpc_object_t?
 
     static let coreDeviceFramework = "/Library/Developer/PrivateFrameworks/CoreDevice.framework"
 
@@ -195,13 +199,16 @@ final class CoreDevicePrivateAPI {
     let activate: Simple
     let cancel: Simple
     let send: Send
+    /// Only needed for request/reply services such as the picture stream's control channel.
+    let sendWithReply: SendWithReply?
 
-    private init(createRemote: CreateRemote, setHandler: SetHandler, activate: Simple, cancel: Simple, send: Send) {
+    private init(createRemote: CreateRemote, setHandler: SetHandler, activate: Simple, cancel: Simple, send: Send, sendWithReply: SendWithReply?) {
         self.createRemote = createRemote
         self.setHandler = setHandler
         self.activate = activate
         self.cancel = cancel
         self.send = send
+        self.sendWithReply = sendWithReply
     }
 
     private static var loadError: String?
@@ -239,7 +246,8 @@ final class CoreDevicePrivateAPI {
                                     setHandler: unsafeBitCast(setHandler, to: SetHandler.self),
                                     activate: unsafeBitCast(activate, to: Simple.self),
                                     cancel: unsafeBitCast(cancel, to: Simple.self),
-                                    send: unsafeBitCast(send, to: Send.self))
+                                    send: unsafeBitCast(send, to: Send.self),
+                                    sendWithReply: sym("xpc_remote_connection_send_message_with_reply_sync", [rx]).map { unsafeBitCast($0, to: SendWithReply.self) })
     }()
 
     static func require() throws -> CoreDevicePrivateAPI {
@@ -256,6 +264,37 @@ public struct CoreDeviceServiceError: Error, CustomStringConvertible {
     public var tunnelNotConnected: Bool { domain == "com.apple.dt.CoreDeviceError" && code == 4000 }
     public var unsupported: Bool { code == 1001 }
     public var description: String { "\(message) (\(domain) \(code))" }
+
+    /// The `CoreDevice.error` of a reply, if it carries one.
+    static func from(reply: xpc_object_t) -> CoreDeviceServiceError? {
+        guard let error = xpc_dictionary_get_dictionary(reply, "CoreDevice.error") else { return nil }
+        var domain = "unknown", message = "CoreDevice refused the request"
+        if let d = xpc_dictionary_get_string(error, "domain") { domain = String(cString: d) }
+        let code = xpc_dictionary_get_int64(error, "code")
+        if let info = xpc_dictionary_get_dictionary(error, "userInfo"),
+           let s = xpc_dictionary_get_string(info, "NSLocalizedDescription") ?? xpc_dictionary_get_string(info, "NSDebugDescription") {
+            message = String(cString: s)
+        }
+        return CoreDeviceServiceError(domain: domain, code: code, message: message)
+    }
+}
+
+/// The host-style action envelope CoreDeviceService and the display service both take.
+public enum CoreDeviceAction {
+    public static func message(action: String, deviceIdentifier: String, input: [String: Any]) -> [String: Any] {
+        [
+            "CoreDevice.actionIdentifier": action,
+            "CoreDevice.deviceIdentifier": deviceIdentifier,
+            "CoreDevice.invocationIdentifier": UUID().uuidString,
+            "CoreDevice.coreDeviceVersion": [
+                "components": [UInt64(636), UInt64(3)] as [Any],
+                "originalComponentsCount": Int64(2),
+                "stringValue": "636.3",
+            ] as [String: Any],
+            "CoreDevice.CoreDeviceDDIProtocolVersion": Int64(1),
+            "CoreDevice.input": input,
+        ]
+    }
 }
 
 /// One RemoteXPC connection to a device HID feature, opened through CoreDeviceService.
@@ -315,17 +354,8 @@ public final class CoreDeviceHIDSocket {
             throw ToolError("CoreDeviceService didn't answer. Is Xcode 27 installed and the phone paired?")
         }
         guard let output = xpc_dictionary_get_dictionary(reply, "CoreDevice.output") else {
-            var domain = "unknown", code: Int64 = 0, message = "CoreDeviceService refused the request"
-            if let error = xpc_dictionary_get_dictionary(reply, "CoreDevice.error") {
-                if let d = xpc_dictionary_get_string(error, "domain") { domain = String(cString: d) }
-                code = xpc_dictionary_get_int64(error, "code")
-                if let info = xpc_dictionary_get_dictionary(error, "userInfo") {
-                    if let s = xpc_dictionary_get_string(info, "NSLocalizedDescription") ?? xpc_dictionary_get_string(info, "NSDebugDescription") {
-                        message = String(cString: s)
-                    }
-                }
-            }
-            throw CoreDeviceServiceError(domain: domain, code: code, message: message)
+            throw CoreDeviceServiceError.from(reply: reply)
+                ?? CoreDeviceServiceError(domain: "unknown", code: 0, message: "CoreDeviceService refused the request")
         }
         let fd = xpc_dictionary_dup_fd(output, "fileDescriptor")
         guard fd >= 0 else { throw ToolError("CoreDeviceService returned no service socket.") }
@@ -357,6 +387,35 @@ public final class CoreDeviceHIDSocket {
         guard let remote else { throw ToolError("The connection to the phone is closed.") }
         api.send(remote, XPCBuild.object(message))
     }
+
+    /// Sends a message and waits for the phone's reply, giving up after `timeout` (a wedged
+    /// daemon on the phone can otherwise hold the call forever).
+    public func request(_ message: [String: Any], timeout: TimeInterval = 15) throws -> xpc_object_t {
+        guard let sendWithReply = api.sendWithReply else {
+            throw ToolError("This Mac's RemoteXPC can't send requests; Xcode 27 or later is required.")
+        }
+        lock.lock()
+        let remote = self.remote, failure = self.failure
+        lock.unlock()
+        if let failure { throw ToolError("The connection to the phone dropped: \(failure)") }
+        guard let remote else { throw ToolError("The connection to the phone is closed.") }
+        let object = XPCBuild.object(message)
+        let done = DispatchSemaphore(value: 0)
+        let box = ReplyBox()
+        DispatchQueue.global().async {
+            box.reply = sendWithReply(remote, object)
+            done.signal()
+        }
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            throw ToolError("The phone didn't answer within \(Int(timeout)) s. If this keeps happening, restart the phone.")
+        }
+        guard let reply = box.reply, XPCBuild.isDictionary(reply) else {
+            throw ToolError("The phone closed the connection instead of answering.")
+        }
+        return reply
+    }
+
+    private final class ReplyBox: @unchecked Sendable { var reply: xpc_object_t? }
 
     public func close() {
         lock.lock()

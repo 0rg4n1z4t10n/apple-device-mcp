@@ -68,6 +68,16 @@ public final class IPhoneTools: ToolProvider {
         self.driver = SmartDriver(coreDevice: coreDevice, wda: wda, devicectl: devicectl, device: config.defaultDevice)
     }
 
+    /// Runs the self-check and formats the result as JSON.
+    public func selfCheckReport() async throws -> String {
+        let cd = (driver as? SmartDriver)?.coreDevice ?? (driver as? CoreDeviceDriver)
+        let (steps, verdict) = await SelfCheck(devicectl: devicectl, device: config.defaultDevice, coreDevice: cd).run()
+        return JSONValue.object([
+            "oneCableSharing": .string(verdict),
+            "steps": .array(steps.map(\.json)),
+        ]).jsonString(pretty: true)
+    }
+
     /// The driver actually in use (resolving the automatic choice).
     func activeDriver() async throws -> PhoneDriver {
         if let s = driver as? SmartDriver {
@@ -253,6 +263,9 @@ public final class IPhoneTools: ToolProvider {
                                      "description": "text (default when text is given), changes (anything differs from the last screenshot), or settles (stops changing)."],
                            "timeout": num("Seconds to wait at most, up to 60. Default 10."),
                        ]), readOnly: true),
+        ToolDefinition(name: "iphone_self_check", title: "Self-check",
+                       description: "Checks every route to the phone and whether QuickTime-style USB capture and the iOS 27 developer connection can be used together over one cable. Sends no touches; the phone briefly shows that the Mac is controlling it. Takes about 15 seconds.",
+                       inputSchema: schema([:]), readOnly: true),
         ToolDefinition(name: "iphone_wait", title: "Wait",
                        description: "Waits a number of seconds (at most 30) for the screen to settle.",
                        inputSchema: schema(["seconds": num("Seconds to wait.")], required: ["seconds"]), readOnly: true),
@@ -326,6 +339,8 @@ public final class IPhoneTools: ToolProvider {
             case "iphone_close_app": return try await closeApp(args)
             case "iphone_active_app":
                 return .text(JSONValue.object(try await control(AppControl.self).activeApp()).jsonString())
+            case "iphone_self_check":
+                return .text(try await selfCheckReport())
             case "iphone_wait":
                 let s = min(max(try args.requireDouble("seconds"), 0), 30)
                 try await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000))

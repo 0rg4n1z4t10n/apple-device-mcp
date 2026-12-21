@@ -10,6 +10,8 @@ or Apple's XCTest UI automation (WebDriverAgent) on older setups.
 Usage:
   iphone-mcp                     Run the MCP server on stdio (what Claude Code starts).
   iphone-mcp doctor              Check Xcode, paired devices and the WebDriverAgent connection.
+  iphone-mcp self-check          Try every route to the phone, including whether USB capture and
+                                 the iOS 27 developer connection work together over one cable.
   iphone-mcp --version
   iphone-mcp --help
 
@@ -53,6 +55,8 @@ while !argv.isEmpty {
         command = "doctor"
     case "probe-coredevice":
         command = "probe"
+    case "self-check", "selfcheck":
+        command = "self-check"
     case "--backend":
         let b = value()
         guard let backend = ServerConfig.parseBackend(b) else {
@@ -95,10 +99,27 @@ case "probe":
         exit(1)
     } catch let e as CoreDeviceServiceError {
         print("CoreDeviceService answered: \(e)")
+        do {
+            let offer = try AVCOffer.make()
+            print("AVConference screen-sharing offer: \(offer.count) bytes")
+        } catch {
+            print("AVConference screen-sharing offer failed: \(error)")
+            exit(4)
+        }
+        print("Mac IPv6 interfaces: \(TunnelAddress.localIPv6().map { "\($0.name)" }.joined(separator: " "))")
         exit(0)
     } catch {
         print("CoreDeviceService did not answer properly: \(error)")
         exit(3)
+    }
+case "self-check":
+    print("iphone-mcp \(Version.current) self-check")
+    do {
+        print(try await tools.selfCheckReport())
+        exit(0)
+    } catch {
+        print("Self-check failed: \(error)")
+        exit(1)
     }
 case "doctor":
     print("iphone-mcp \(Version.current)")

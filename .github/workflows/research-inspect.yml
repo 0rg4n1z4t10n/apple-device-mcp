@@ -1,0 +1,72 @@
+# Research only: inspects Apple's device-control binaries on GitHub's macOS
+# runners (entitlements, linked frameworks, launchd services, feature strings).
+# Owned by the research thread. Writes a text report as a workflow artifact.
+name: research-inspect
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/research-inspect.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Inspect
+        shell: bash
+        run: |
+          set +e
+          OUT="$RUNNER_TEMP/inspect-${{ matrix.runner }}.txt"
+          exec > >(tee "$OUT") 2>&1
+          h() { echo; echo "===== $* ====="; }
+          ents() { [ -e "$1" ] && codesign -d --entitlements - --xml "$1" 2>/dev/null | plutil -convert xml1 -o - - 2>/dev/null | grep -E '<key>|<string>' | sed 's/^[[:space:]]*//' | head -120; }
+          libs() { [ -e "$1" ] && otool -L "$1" 2>/dev/null | grep -Ei 'PrivateFrameworks|CoreDevice|CoreMediaIO|Remote|Screen|HID|Rapport|DVT|MobileDevice|Continuity' | head -60; }
+          h "System"; sw_vers; uname -m; xcode-select -p; xcodebuild -version
+          XC="$(xcode-select -p)/.."
+          h "devicectl"; xcrun devicectl --version; xcrun devicectl help 2>&1 | head -60
+          h "devicectl device help"; xcrun devicectl device help 2>&1 | head -80
+          for sub in capture "capture screenshot" "info" "process"; do h "devicectl device $sub help"; xcrun devicectl device $sub --help 2>&1 | head -50; done
+          DC="$(xcrun -f devicectl)"; h "devicectl path $DC"; ents "$DC"; libs "$DC"
+          h "Xcode apps and helpers"; ls "$XC/Applications" 2>/dev/null; ls /Applications | grep -i -E 'xcode|device' 
+          for app in "$XC/Applications/"*.app; do h "app $app"; /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist"; B="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"; ents "$B"; libs "$B"; done
+          h "mcpbridge / mcp-server"; xcrun -f mcpbridge; xcrun -f mcp-server; xcrun mcp-server --help 2>&1 | head -40
+          h "CoreDevice frameworks on disk"; find /Library/Developer/PrivateFrameworks /System/Library/PrivateFrameworks "$XC/SharedFrameworks" -maxdepth 1 -iname '*CoreDevice*' -o -maxdepth 1 -iname '*RemotePairing*' -o -maxdepth 1 -iname '*RemoteXPC*' -o -maxdepth 1 -iname '*UniversalHID*' -o -maxdepth 1 -iname '*DeviceKit*' -o -maxdepth 1 -iname '*DVT*Device*' 2>/dev/null
+          h "CoreDevice feature identifiers (strings)"
+          for f in $(find /Library/Developer/PrivateFrameworks "$XC/SharedFrameworks" /System/Library/PrivateFrameworks -maxdepth 4 -type f \( -path '*CoreDevice*' -o -path '*UniversalHID*' -o -path '*DeviceKit*' \) -perm -u+x 2>/dev/null | head -40); do
+            echo "-- $f"; strings -a "$f" 2>/dev/null | grep -E 'com\.apple\.coredevice\.feature\.[A-Za-z0-9_.-]+' -o | sort -u | head -200
+          done
+          h "Feature ids mentioning screen/hid/remote across all"; for f in $(find /Library/Developer/PrivateFrameworks "$XC/SharedFrameworks" -maxdepth 4 -type f -perm -u+x 2>/dev/null | head -400); do strings -a "$f" 2>/dev/null | grep -Eo 'com\.apple\.(coredevice|dt|instruments)[A-Za-z0-9_.-]*(screen|hid|HID|display|digitizer|remote|universal|viewdevice|pasteboard|accessibility)[A-Za-z0-9_.-]*'; done | sort | uniq -c | sort -rn | head -150
+          h "launchd services: remote / coredevice / cmio / screen / rapport"
+          ls /System/Library/LaunchDaemons /System/Library/LaunchAgents /Library/LaunchDaemons /Library/LaunchAgents 2>/dev/null | grep -Ei 'remote|coredevice|cmio|screen|rapport|continuity|replicator|usbmux|mobiledevice|devicehub|xcode' 
+          for p in com.apple.remoted com.apple.remotepairingd com.apple.CoreDevice.remotepairingd com.apple.rapportd com.apple.usbmuxd; do for d in /System/Library/LaunchDaemons /System/Library/LaunchAgents /Library/LaunchDaemons; do [ -f "$d/$p.plist" ] && { h "plist $d/$p.plist"; plutil -p "$d/$p.plist" | head -40; }; done; done
+          h "remoted / remotepairingd binaries"; for b in /usr/libexec/remoted /usr/libexec/remotepairingd /Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/*; do [ -f "$b" ] && file "$b" | head -1; done
+          ents /usr/libexec/remoted; ents /usr/libexec/remotepairingd
+          h "CoreMediaIO plug-ins and screen capture assistant"
+          ls -la /Library/CoreMediaIO/Plug-Ins/DAL /System/Library/CoreMediaIO/Plug-Ins/DAL /System/Library/Frameworks/CoreMediaIO.framework/Versions/A/Resources 2>/dev/null
+          find /System/Library /Library -maxdepth 6 -iname '*ScreenCapture*' 2>/dev/null | grep -i -E 'ios|cmio|assistant' | head -20
+          for b in $(find /System/Library /Library -maxdepth 7 -type f -iname '*iOSScreenCapture*' 2>/dev/null | head -10); do h "$b"; file "$b"; ents "$b"; done
+          launchctl print system 2>/dev/null | grep -i -E 'cmio|iOSScreen' | head
+          h "QuickTime Player"; QT=/System/Applications/QuickTime\ Player.app/Contents/MacOS/QuickTime\ Player; ents "$QT"; libs "$QT"
+          h "iPhone Mirroring app"; IM="/System/Applications/iPhone Mirroring.app"; ls "$IM/Contents" 2>/dev/null; /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$IM/Contents/Info.plist" 2>/dev/null
+          B="$IM/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$IM/Contents/Info.plist" 2>/dev/null)"; ents "$B"; otool -L "$B" 2>/dev/null | head -60
+          h "ScreenContinuity / ScreenSharingKit / Replicator / TVRemoteCore / Rapport frameworks"
+          ls /System/Library/PrivateFrameworks | grep -E -i 'ScreenContinuity|ScreenSharing|Replicator|TVRemote|Rapport|MediaRemote|UniversalHID|Continuity' 
+          for fw in ScreenContinuityServices ScreenSharingKit TVRemoteCore Rapport; do P="/System/Library/PrivateFrameworks/$fw.framework"; [ -d "$P" ] || continue; h "$fw XPC services and entitlement strings"; find "$P" -name '*.xpc' -maxdepth 5 2>/dev/null; strings -a "$P/Versions/A/$fw" "$P/$fw" 2>/dev/null | grep -Eo 'com\.apple\.(private\.)?[A-Za-z0-9_.-]*(entitlement|rapport|screencontinuity|tvremote|replicator)[A-Za-z0-9_.-]*' | sort -u | head -60; done
+          for b in /usr/libexec/rapportd /usr/libexec/replicatord /System/Library/PrivateFrameworks/ReplicatorCore.framework/Versions/A/Support/replicatord; do [ -f "$b" ] && { h "entitlements $b"; ents "$b"; }; done
+          h "CMIO properties in headers"; grep -h -E 'AllowScreenCaptureDevices|AllowWirelessScreenCaptureDevices' "$(xcrun --show-sdk-path)/System/Library/Frameworks/CoreMediaIO.framework/Headers/"*.h
+          h "Simulator-side DeviceInteraction / MCP tool names"; for f in $(find "$XC" -maxdepth 6 -type f -iname '*mcp*' 2>/dev/null | head -20); do echo "-- $f"; strings -a "$f" 2>/dev/null | grep -Eo 'DeviceInteraction[A-Za-z]+' | sort -u; done
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inspect-${{ matrix.runner }}
+          path: ${{ runner.temp }}/inspect-${{ matrix.runner }}.txt

@@ -22,11 +22,32 @@ public final class FleetTools: ToolProvider {
     /// Lets tests swap the per-device touch tool set.
     public var makeTouchTools: (ServerConfig) -> IPhoneTools = { IPhoneTools(config: $0) }
 
-    public init(config: ServerConfig = .fromEnvironment(), devicectl: Devicectl = Devicectl(), appleTV: ChildMCP? = nil) {
+    public let simctl: Simctl?
+    private var wdaClients: [String: WDADriver] = [:]
+
+    public init(config: ServerConfig = .fromEnvironment(), devicectl: Devicectl = Devicectl(), appleTV: ChildMCP? = nil, simctl: Simctl? = nil) {
         self.baseConfig = config
         self.devicectl = devicectl
-        self.router = DeviceRouter(devicectl: devicectl)
+        self.simctl = simctl
+        self.router = DeviceRouter(devicectl: devicectl, simctl: simctl)
         self.appleTV = appleTV
+    }
+
+    /// Where WebDriverAgent answers for simulators: the given URL, else its default port (a
+    /// simulator shares the Mac's network).
+    var simulatorWDA: URL { baseConfig.wdaURL ?? URL(string: "http://127.0.0.1:8100/")! }
+
+    func wda(_ url: URL) -> WDADriver {
+        lock.lock(); defer { lock.unlock() }
+        if let w = wdaClients[url.absoluteString] { return w }
+        let w = WDADriver(baseURL: url)
+        wdaClients[url.absoluteString] = w
+        return w
+    }
+
+    func requireSimctl() throws -> Simctl {
+        guard let simctl else { throw ToolError("Simulator support is off.") }
+        return simctl
     }
 
     // MARK: Tool list
@@ -253,7 +274,12 @@ public final class FleetTools: ToolProvider {
         if let t = perDevice[d.identifier] { return t }
         var c = baseConfig
         c.defaultDevice = d.identifier
-        if !d.devicePlatform.canRunWebDriverAgent { c.backend = .coredevice }
+        if d.isSimulator {
+            c.backend = .wda
+            c.wdaURL = simulatorWDA
+        } else if !d.devicePlatform.canRunWebDriverAgent {
+            c.backend = .coredevice
+        }
         let t = makeTouchTools(c)
         perDevice[d.identifier] = t
         return t
@@ -290,6 +316,9 @@ public final class FleetTools: ToolProvider {
         }
         var forward = arguments
         forward["device"] = .string(device.identifier)
+        if device.isSimulator {
+            return try await simulator(short: short, iphoneName: iphoneName, device: device, args: args, arguments: forward)
+        }
         if device.devicePlatform.hasTouchScreen {
             if short == "press_button" { return await touchTools(for: device).call(name: "iphone_press_button", arguments: forward) }
             return await touchTools(for: device).call(name: iphoneName, arguments: forward)
@@ -367,7 +396,7 @@ public final class FleetTools: ToolProvider {
             let r = await touchTools(for: d).call(name: iphoneName, arguments: arguments)
             if r.isError, platform == .tvOS, let alt = appleTVFallback(short: short, arguments: arguments, deviceName: d.name), !alt.isError { return alt }
             return r
-        case "ui_tree", "alert" where platform == .tvOS:
+        case "ui_tree" where platform == .tvOS, "alert" where platform == .tvOS:
             // WebDriverAgent's tvOS runner reads the focus-based element tree.
             return await touchTools(for: d).call(name: iphoneName, arguments: arguments)
         case "control_status", "self_check":
@@ -377,6 +406,104 @@ public final class FleetTools: ToolProvider {
             return .text((r.json?["result"] ?? .null).jsonString(pretty: true))
         default:
             throw ToolError("\(short) needs a touch screen (iPhone or iPad); \(d.name) is \(platform.rawValue). Use screenshot, \(platform == .tvOS ? "remote, " : "")press_button, hid_button, type_text or coredevice_feature instead.")
+        }
+    }
+
+    // MARK: Simulators
+
+    static let wdaTVButtons: [String: String] = [
+        "up": "up", "down": "down", "left": "left", "right": "right", "select": "select", "menu": "menu", "back": "menu",
+        "home": "home", "tv": "home", "play_pause": "playpause", "playpause": "playpause",
+    ]
+
+    func pressSimulatorButton(_ w: WDADriver, _ b: String, action: String) async throws {
+        guard let name = Self.wdaTVButtons[b.lowercased()] else {
+            throw ToolError("WebDriverAgent can press up, down, left, right, select, menu, home and play_pause on an Apple TV simulator, not \(b).")
+        }
+        if action == "hold" {
+            try await w.pressButton(named: name, duration: 1.0)
+            return
+        }
+        for _ in 0..<(action == "double" ? 2 : 1) { try await w.pressButton(named: name) }
+    }
+
+    func withScreenshot(_ r: ToolResult, _ d: DeviceInfo, args: Args, default on: Bool) async throws -> ToolResult {
+        guard !r.isError, (try args.bool("screenshot_after")) ?? on else { return r }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        var out = r
+        if let shot = try? await screenshot(d, args: Args([:])) { out.content.append(contentsOf: shot.content) }
+        return out
+    }
+
+    /// A booted simulator: simctl for what it offers, WebDriverAgent in the simulator for input.
+    func simulator(short: String, iphoneName: String, device d: DeviceInfo, args: Args, arguments: [String: JSONValue]) async throws -> ToolResult {
+        let sim = try requireSimctl()
+        let udid = d.identifier
+        let p = d.devicePlatform
+        let touch = p.hasTouchScreen
+        func app(_ args: Args) throws -> String {
+            if let b = try args.string("bundle_id") { return b }
+            let n = try args.string("name") ?? args.string("app") ?? ""
+            guard !n.isEmpty else { throw ToolError("Give name or bundle_id.") }
+            guard let a = DevicectlParser.findApp(try sim.listApps(udid), query: n) else { throw ToolError("No app named \(n) on \(d.name). Use list_apps.") }
+            return a.bundleIdentifier
+        }
+        switch short {
+        case "open_url":
+            let url = try args.requireString("url")
+            try sim.openURL(udid, url)
+            return try await withScreenshot(.text("Opened \(url) on \(d.name)."), d, args: args, default: false)
+        case "clipboard":
+            if let text = try args.string("text") {
+                try sim.copy(udid, text)
+                return .text("Put \(text.count) characters on \(d.name)'s clipboard.")
+            }
+            return .text(JSONValue.object(["device": .string(d.name), "text": .string(try sim.paste(udid))]).jsonString())
+        case "list_apps":
+            var apps = try sim.listApps(udid)
+            if let f = try args.string("filter") {
+                apps = apps.filter { ($0.name ?? "").localizedCaseInsensitiveContains(f) || $0.bundleIdentifier.localizedCaseInsensitiveContains(f) }
+            }
+            return .text(JSONValue.array(apps.map(\.json)).jsonString())
+        case "open_app":
+            let bid = try app(args)
+            try sim.launch(udid, bid)
+            return try await withScreenshot(.text("Opened \(bid) on \(d.name)."), d, args: args, default: true)
+        case "close_app":
+            let bid = try app(args)
+            try sim.terminate(udid, bid)
+            return try await withScreenshot(.text("Quit \(bid) on \(d.name)."), d, args: args, default: false)
+        case "screenshot":
+            if touch {
+                let r = await touchTools(for: d).call(name: iphoneName, arguments: arguments)
+                if !r.isError { return r }
+            }
+            return try await screenshot(d, args: args)
+        case "read_screen", "wait_for":
+            if touch {
+                let r = await touchTools(for: d).call(name: iphoneName, arguments: arguments)
+                if !r.isError || short == "wait_for" { return r }
+            }
+            return try await readScreen(d, args: args, waitFor: short == "wait_for")
+        case "press_button", "home":
+            if p == .tvOS {
+                let b = short == "home" ? "home" : try args.requireString("button")
+                return try await remote(Args(["buttons": .array([.string(b)]), "device": .string(udid),
+                                              "screenshot_after": arguments["screenshot_after"] ?? false]))
+            }
+            if touch { return await touchTools(for: d).call(name: iphoneName, arguments: arguments) }
+            throw ToolError("\(d.name) is a \(p.rawValue) simulator; WebDriverAgent doesn't run there, so it has no button input.")
+        case "type_text" where p == .tvOS:
+            let text = try args.requireString("text")
+            try await wda(simulatorWDA).typeText(text + ((try args.bool("submit") ?? false) ? "\n" : ""))
+            return .text("Typed \(text.count) characters on \(d.name) through WebDriverAgent.")
+        case "ui_tree" where p == .tvOS, "alert" where p == .tvOS, "tap_element" where p == .tvOS:
+            return await touchTools(for: d).call(name: iphoneName, arguments: arguments)
+        case "control_status", "self_check":
+            return .text(try routeReport(d).jsonString(pretty: true))
+        default:
+            if touch { return await touchTools(for: d).call(name: iphoneName, arguments: arguments) }
+            throw ToolError("\(short) needs a touch screen (iPhone or iPad); \(d.name) is a \(p.rawValue) simulator.")
         }
     }
 
@@ -400,6 +527,9 @@ public final class FleetTools: ToolProvider {
 
     /// Device Hub screenshot first, then QuickTime-style capture, then (Apple TV) the helper.
     func grab(_ d: DeviceInfo) async throws -> (CGImage, String) {
+        if d.isSimulator {
+            return (try ImageCodec.decode(try requireSimctl().screenshot(d.identifier)), "simctl screenshot")
+        }
         var why: [String] = []
         do {
             let png = try devicectl.screenshot(device: d)
@@ -471,6 +601,14 @@ public final class FleetTools: ToolProvider {
 
     func recordScreen(_ args: Args) throws -> ToolResult {
         let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
+        if d.isSimulator {
+            let seconds = min(max(try args.double("seconds") ?? 10, 1), 600)
+            let path = (try args.string("path")).map { ($0 as NSString).expandingTildeInPath }
+                ?? FileManager.default.temporaryDirectory.appendingPathComponent("\(d.name) \(Int(Date().timeIntervalSince1970)).mp4").path
+            try requireSimctl().record(d.identifier, seconds: seconds, to: path)
+            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+            return .text("Recorded \(Int(seconds)) s of \(d.name)'s screen to \(path) (\(size / 1024) KB).")
+        }
         let seconds = min(max(try args.double("seconds") ?? 10, 1), 600)
         let path: String
         if let p = try args.string("path") {
@@ -573,6 +711,14 @@ public final class FleetTools: ToolProvider {
         var device: DeviceInfo?
         var why = ""
         do { device = try router.resolve(query) } catch { why = String(describing: error) }
+        if let d = device, d.isSimulator {
+            let w = wda(simulatorWDA)
+            for (i, b) in buttons.enumerated() {
+                try await pressSimulatorButton(w, b, action: action)
+                if i + 1 < buttons.count { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
+            }
+            return try await afterRemote(.text("Pressed \(buttons.joined(separator: ", ")) on \(d.name) through WebDriverAgent."), d, args)
+        }
         if let d = device, d.devicePlatform == .tvOS, CoreDeviceRequests.frameworkAvailable {
             do {
                 for (i, b) in buttons.enumerated() {
@@ -617,6 +763,13 @@ public final class FleetTools: ToolProvider {
 
     func routeReport(_ d: DeviceInfo) throws -> JSONValue {
         let p = d.devicePlatform
+        if d.isSimulator {
+            var routes: [String: JSONValue] = ["simctl": "Screenshots, recordings, apps, links and clipboard."]
+            if p.hasTouchScreen || p == .tvOS {
+                routes["webDriverAgent"] = .string("Touches, buttons, typing and the element tree through WebDriverAgent running in the simulator at \(simulatorWDA.absoluteString).")
+            }
+            return ["device": d.json, "platform": .string(p.rawValue), "simulator": true, "routes": .object(routes)]
+        }
         var routes: [String: JSONValue] = [
             "deviceHub": .string(CoreDeviceRequests.frameworkAvailable
                 ? (d.osMajor >= 27 ? "Xcode 27 CoreDevice present; \(p.rawValue) \(d.osVersion ?? "?") should offer input and picture once Developer Mode is on and Xcode 27's disk image is mounted (developer_disk_image mount: true)." : "Xcode 27 CoreDevice present; \(p.rawValue) \(d.osVersion ?? "?") is older than 27, so Device Hub input may be refused.")
@@ -656,6 +809,10 @@ public final class FleetTools: ToolProvider {
 
     func deviceDetails(_ args: Args) throws -> ToolResult {
         let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
+        if d.isSimulator {
+            return .text(JSONValue.object(["device": .string(d.name), "platform": .string(d.devicePlatform.rawValue), "simulator": true,
+                                           "result": try requireSimctl().details(d.identifier), "routes": try routeReport(d)["routes"] ?? .null]).jsonString(pretty: true))
+        }
         let kind = try args.string("kind") ?? "details"
         let extra = (args.raw["extra_args"]?.arrayValue ?? []).compactMap(\.stringValue)
         let r = try devicectl.runAny(["device", "info", kind, "--device", d.identifier] + extra, timeout: 120, json: true)

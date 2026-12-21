@@ -245,6 +245,14 @@ public final class WDADriver: PhoneDriver, NativeControl {
         try await sessionRequest("POST", accept ? "alert/accept" : "alert/dismiss", body)
     }
 
+    /// Presses a button by WebDriverAgent's own name: on tvOS up, down, left, right, select,
+    /// menu, home and playpause (the Siri Remote); on iOS home, volumeUp, volumeDown.
+    public func pressButton(named name: String, duration: Double? = nil) async throws {
+        var body: [String: JSONValue] = ["name": .string(name)]
+        if let duration { body["duration"] = .double(duration) }
+        _ = try await sessionRequest("POST", "wda/pressButton", .object(body))
+    }
+
     public func pressButton(_ button: HardwareButton) async throws {
         try await sessionRequest("POST", "wda/pressButton", ["name": .string(button.wdaName)])
     }

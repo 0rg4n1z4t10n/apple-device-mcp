@@ -242,7 +242,9 @@ public final class SmartDriver: PhoneDriver {
         do {
             driver = try await resolve()
         } catch {
-            // No way to control the phone, but the screen can still be seen over USB.
+            // No way to control the phone, but the screen can still be seen: Device Hub's
+            // screenshot needs no input service, then the USB picture.
+            if let cd = coreDevice, let c = try? await cd.capture() { return c }
             do {
                 return try await usbCapture()
             } catch let usbError {

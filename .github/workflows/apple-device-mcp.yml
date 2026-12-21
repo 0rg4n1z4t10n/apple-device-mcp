@@ -97,6 +97,9 @@ jobs:
           test ! -e ~/.pyatv.conf && test ! -e ~/.pymobiledevice3 && test ! -e ~/.local/share/pymobiledevice3
           ls -la ~/Library/"Application Support"/apple-device-mcp/appletv || true
 
+      - name: Real-device routes against a stand-in Device Hub (iPhone, iPad, Apple TV, Watch, Vision Pro, HomeView, CarPlay)
+        run: python3 scripts/e2e_fake_devicehub.py /usr/local/bin/apple-device-mcp
+
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
@@ -105,11 +108,10 @@ jobs:
           if-no-files-found: error
 
   # Unsigned WebDriverAgent runners for real iPhones/iPads and Apple TVs (appium/WebDriverAgent, BSD-3-Clause).
-  # Optional: if one fails, the release still ships the server.
+  # Required: a release always carries both runners and the re-sign script.
   wda:
     runs-on: macos-latest
     timeout-minutes: 60
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -152,10 +154,15 @@ jobs:
           path: ${{ runner.temp }}/wda-dist/*
           if-no-files-found: error
 
-  # Drives an iOS Simulator end to end through the server and WebDriverAgent (XCTest).
+  # Drives iPhone and iPad simulators end to end through the server (found through simctl) and
+  # WebDriverAgent (XCTest) running in the simulator.
   e2e-simulator:
     runs-on: macos-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
     steps:
       - uses: actions/checkout@v4
 
@@ -168,20 +175,7 @@ jobs:
 
       - name: Boot a simulator
         id: sim
-        run: |
-          udid="$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          d = json.load(sys.stdin)["devices"]
-          ios = sorted((k for k in d if "iOS" in k), key=lambda k: [int(x) for x in k.split("iOS-")[-1].split("-")])
-          for rt in reversed(ios):
-              phones = [x for x in d[rt] if x["name"].startswith("iPhone")]
-              if phones:
-                  print(phones[0]["udid"]); break
-          ')"
-          test -n "$udid"
-          xcrun simctl boot "$udid" || true
-          xcrun simctl bootstatus "$udid" -b
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+        run: echo "udid=$(python3 Servers/AppleDevices/scripts/boot_simulator.py ${{ matrix.family }})" >> "$GITHUB_OUTPUT"
 
       - name: Build the server
         working-directory: Servers/AppleDevices
@@ -203,11 +197,83 @@ jobs:
           exit 1
 
       - name: End-to-end test
-        run: python3 Servers/AppleDevices/scripts/e2e_simulator.py "$BIN" http://127.0.0.1:8100
+        run: python3 Servers/AppleDevices/scripts/e2e_simulator.py "$BIN" http://127.0.0.1:8100 "${{ steps.sim.outputs.udid }}"
 
       - name: WebDriverAgent log
         if: failure()
         run: tail -n 80 "$RUNNER_TEMP/wda.log"
+
+  # Drives an Apple TV simulator: Siri Remote buttons and the element tree through WebDriverAgent's
+  # tvOS runner, screenshots, apps and recordings through simctl.
+  e2e-tvos-simulator:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch WebDriverAgent source (latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)"
+          git clone --depth 1 --branch "$tag" https://github.com/appium/WebDriverAgent.git "$RUNNER_TEMP/WebDriverAgent"
+
+      - name: Boot an Apple TV simulator
+        id: sim
+        run: echo "udid=$(python3 Servers/AppleDevices/scripts/boot_simulator.py AppleTV)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the server
+        working-directory: Servers/AppleDevices
+        run: |
+          swift build -c release
+          echo "BIN=$(swift build -c release --show-bin-path)/apple-device-mcp" >> "$GITHUB_ENV"
+
+      - name: Start WebDriverAgent in the simulator
+        run: |
+          cd "$RUNNER_TEMP/WebDriverAgent"
+          nohup xcodebuild test -project WebDriverAgent.xcodeproj -scheme WebDriverAgentRunner_tvOS \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/wda-dd" \
+            > "$RUNNER_TEMP/wda.log" 2>&1 &
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:8100/status >/dev/null 2>&1; then echo "WebDriverAgent up after $((i*5))s"; exit 0; fi
+            sleep 5
+          done
+          tail -n 60 "$RUNNER_TEMP/wda.log"
+          exit 1
+
+      - name: End-to-end test
+        run: python3 Servers/AppleDevices/scripts/e2e_tvos_simulator.py "$BIN" http://127.0.0.1:8100
+
+      - name: WebDriverAgent log
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/wda.log"
+
+  # Every simulator platform the runner has (iPhone, iPad, Apple TV, Apple Watch, Vision Pro) at
+  # once, through simctl: screenshots, OCR, apps, links, clipboard, recordings, refusals.
+  fleet-simulators:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runtimes
+        run: xcrun simctl list runtimes
+
+      - name: Boot one simulator of each kind
+        run: |
+          for kind in iPhone iPad AppleTV Watch Vision; do
+            python3 Servers/AppleDevices/scripts/boot_simulator.py "$kind" || echo "::warning::no $kind simulator runtime on this runner"
+          done
+          xcrun simctl list devices booted
+
+      - name: Build the server
+        working-directory: Servers/AppleDevices
+        run: |
+          swift build -c release
+          echo "BIN=$(swift build -c release --show-bin-path)/apple-device-mcp" >> "$GITHUB_ENV"
+
+      - name: End-to-end test
+        run: python3 Servers/AppleDevices/scripts/e2e_fleet_simulators.py "$BIN"
 
   # Builds and tests on macOS 27 with Xcode 27, checks the CoreDevice plumbing as far as a machine
   # without devices allows, and records the devicectl options the generic tools rely on.
@@ -253,7 +319,6 @@ jobs:
 
   artifact:
     needs: [build, wda]
-    if: always() && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Merge release files into one artifact

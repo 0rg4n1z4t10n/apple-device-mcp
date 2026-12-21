@@ -173,4 +173,62 @@ final class DeviceHubTests: XCTestCase {
         XCTAssertEqual(missing.tools().count, 0)
         XCTAssertNotNil(missing.lastError)
     }
+
+    func testSimulatorsAreDevices() throws {
+        let json = try JSONValue.parse("""
+        {"devices":{
+          "com.apple.CoreSimulator.SimRuntime.iOS-27-1":[{"udid":"SIM-PHONE","name":"iPhone 17 Pro","state":"Booted","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},
+                                                         {"udid":"SIM-PAD","name":"iPad Pro 13-inch (M5)","state":"Booted","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5"}],
+          "com.apple.CoreSimulator.SimRuntime.tvOS-27-0":[{"udid":"SIM-TV","name":"Apple TV 4K (3rd generation)","state":"Booted"}],
+          "com.apple.CoreSimulator.SimRuntime.watchOS-27-0":[{"udid":"SIM-WATCH","name":"Apple Watch Series 11 (46mm)","state":"Booted"}],
+          "com.apple.CoreSimulator.SimRuntime.xrOS-27-0":[{"udid":"SIM-VISION","name":"Apple Vision Pro","state":"Booted"}],
+          "com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"OFF","name":"iPhone 16","state":"Shutdown"}]
+        }}
+        """)
+        let sims = Simctl.devices(from: json)
+        XCTAssertEqual(sims.count, 5)
+        let byID = Dictionary(uniqueKeysWithValues: sims.map { ($0.identifier, $0) })
+        XCTAssertEqual(byID["SIM-PHONE"]?.devicePlatform, .iOS)
+        XCTAssertEqual(byID["SIM-PAD"]?.devicePlatform, .iPadOS)
+        XCTAssertEqual(byID["SIM-TV"]?.devicePlatform, .tvOS)
+        XCTAssertEqual(byID["SIM-WATCH"]?.devicePlatform, .watchOS)
+        XCTAssertEqual(byID["SIM-VISION"]?.devicePlatform, .visionOS)
+        XCTAssertEqual(byID["SIM-PHONE"]?.osVersion, "27.1")
+        XCTAssertTrue(sims.allSatisfy(\.isSimulator))
+        XCTAssertEqual(try DeviceRouter.pick(sims, query: "watch").identifier, "SIM-WATCH")
+
+        let apps = Simctl.apps(from: ["com.apple.Preferences": ["CFBundleDisplayName": "Settings", "ApplicationType": "System"],
+                                      "com.example.app": ["CFBundleName": "Example", "ApplicationType": "User"]])
+        XCTAssertEqual(apps.map(\.name), ["Example", "Settings"])
+        XCTAssertEqual(DevicectlParser.findApp(apps, query: "settings")?.bundleIdentifier, "com.apple.Preferences")
+    }
+
+    /// Booted simulators join the device list beside real devices, and tools route to simctl.
+    func testSimulatorRouting() async throws {
+        final class Runner: CommandRunner, @unchecked Sendable {
+            var calls: [[String]] = []
+            func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (status: Int32, stdout: String, stderr: String) {
+                calls.append(arguments)
+                if arguments.starts(with: ["simctl", "list", "devices", "booted", "-j"]) {
+                    return (0, #"{"devices":{"com.apple.CoreSimulator.SimRuntime.tvOS-27-0":[{"udid":"SIM-TV","name":"Apple TV","state":"Booted"}]}}"#, "")
+                }
+                if let i = arguments.firstIndex(of: "--json-output") {
+                    try #"{"result":{"devices":[]}}"#.write(toFile: arguments[i + 1], atomically: true, encoding: .utf8)
+                }
+                return (0, "copied", "")
+            }
+        }
+        let r = Runner()
+        let fleet = FleetTools(config: ServerConfig(), devicectl: Devicectl(runner: r), simctl: Simctl(runner: r))
+        let devices = try fleet.router.devices()
+        XCTAssertEqual(devices.map(\.identifier), ["SIM-TV"])
+        let url = await fleet.call(name: "open_url", arguments: ["url": "https://example.com"])
+        XCTAssertFalse(url.isError, "\(url)")
+        XCTAssertTrue(r.calls.contains(["simctl", "openurl", "SIM-TV", "https://example.com"]))
+        let clip = await fleet.call(name: "clipboard", arguments: [:])
+        XCTAssertFalse(clip.isError)
+        XCTAssertTrue(r.calls.contains(["simctl", "pbpaste", "SIM-TV"]))
+        let swipe = await fleet.call(name: "swipe", arguments: ["from_x": 1, "from_y": 1, "to_x": 2, "to_y": 2])
+        XCTAssertTrue(swipe.isError)
+    }
 }

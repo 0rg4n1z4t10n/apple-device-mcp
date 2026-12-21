@@ -15,10 +15,12 @@ public struct DeviceInfo: Equatable, Sendable {
     public var tunnelIPAddress: String?
     /// CoreDevice features the device offers (featureIdentifier strings), when devicectl lists them.
     public var capabilities: [String] = []
+    /// A booted Simulator device (from simctl), not a real device.
+    public var isSimulator = false
 
     public init(identifier: String, name: String, udid: String? = nil, platform: String? = nil, deviceType: String? = nil,
                 model: String? = nil, osVersion: String? = nil, tunnelState: String? = nil, transport: String? = nil,
-                pairingState: String? = nil, tunnelIPAddress: String? = nil, capabilities: [String] = []) {
+                pairingState: String? = nil, tunnelIPAddress: String? = nil, capabilities: [String] = [], isSimulator: Bool = false) {
         self.identifier = identifier
         self.name = name
         self.udid = udid
@@ -31,6 +33,7 @@ public struct DeviceInfo: Equatable, Sendable {
         self.pairingState = pairingState
         self.tunnelIPAddress = tunnelIPAddress
         self.capabilities = capabilities
+        self.isSimulator = isSimulator
     }
 
     public var isPhoneOrPad: Bool {
@@ -50,6 +53,7 @@ public struct DeviceInfo: Equatable, Sendable {
         if let transport { o["transport"] = .string(transport) }
         if let pairingState { o["pairingState"] = .string(pairingState) }
         if let tunnelIPAddress { o["tunnelIPAddress"] = .string(tunnelIPAddress) }
+        if isSimulator { o["simulator"] = true }
         return .object(o)
     }
 }
@@ -59,6 +63,13 @@ public struct AppInfo: Equatable, Sendable {
     public var name: String?
     public var version: String?
     public var removable: Bool?
+
+    public init(bundleIdentifier: String, name: String? = nil, version: String? = nil, removable: Bool? = nil) {
+        self.bundleIdentifier = bundleIdentifier
+        self.name = name
+        self.version = version
+        self.removable = removable
+    }
 
     public var json: JSONValue {
         var o: [String: JSONValue] = ["bundleId": .string(bundleIdentifier)]
@@ -214,8 +225,8 @@ public struct ProcessRunner: CommandRunner {
 
 /// Thin wrapper over Xcode's `devicectl` (needs Xcode 15+ installed and the phone paired).
 public final class Devicectl {
-    let runner: CommandRunner
-    let xcrun: String
+    public let runner: CommandRunner
+    public let xcrun: String
 
     public init(runner: CommandRunner = ProcessRunner(), xcrun: String = "/usr/bin/xcrun") {
         self.runner = runner

@@ -40,12 +40,10 @@ jobs:
   release:
     name: Publish release
     needs: [version, devices]
-    # The server's build must pass (the artifact download below fails without it); extra test
-    # jobs its release files don't depend on (simulator, Xcode 27 probe) don't hold it back.
-    if: >-
-      always() && github.ref == 'refs/heads/main'
-      && needs.version.result == 'success'
-      && needs.devices.result != 'cancelled'
+    # Every build and test job must pass, simulators included, and the release always carries
+    # the server package and both WebDriverAgent runners. A rerun of a run whose release already
+    # exists adds whatever files that release is missing.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -67,10 +65,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - uses: actions/download-artifact@v4
-        if: steps.version.outputs.exists == 'false'
         with:
           name: apple-device-mcp
           path: dist
+
+      - name: Check the release files
+        run: |
+          ls -l dist
+          for f in "apple-device-mcp-${{ steps.version.outputs.version }}.pkg" WebDriverAgentRunner-unsigned.zip \
+                   WebDriverAgentRunner-tvOS-unsigned.zip resign-wda.sh; do
+            test -f "dist/$f" || { echo "::error::missing $f"; exit 1; }
+          done
+
+      - name: Add missing files to the existing release
+        if: steps.version.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          have="$(gh release view "v$V" --json assets --jq '.assets[].name')"
+          cd dist
+          added=""
+          for f in *; do
+            if ! grep -qx "$f" <<<"$have"; then
+              echo "uploading $f"
+              gh release upload "v$V" "$f"
+              added="$added $f"
+            fi
+          done
+          if [ -n "$added" ]; then
+            # Add the new files' checksums to the release's list.
+            gh release download "v$V" --pattern SHA256SUMS.txt --dir .. --clobber || touch ../SHA256SUMS.txt
+            shasum -a 256 $added >> ../SHA256SUMS.txt
+            gh release upload "v$V" ../SHA256SUMS.txt --clobber
+          fi
 
       - name: Create release
         if: steps.version.outputs.exists == 'false'

@@ -5,7 +5,7 @@ import MCPKit
 
 let usage = """
 apple-device-mcp \(Version.current): one MCP server that sees and controls every Apple device paired
-with this Mac (iPhone, iPad, Apple TV, Apple Watch, Vision Pro, HomeView), natively through the
+with this Mac (iPhone, iPad, Apple TV, Apple Watch, Vision Pro, HomeView) and booted simulators, natively through the
 CoreDevice developer services Xcode 27's Device Hub uses, with fallbacks: WebDriverAgent on iPhone
 and iPad, QuickTime-style capture for any screen macOS offers, and the Apple TV's Remote protocol.
 
@@ -23,6 +23,7 @@ Options (or environment variables):
                                    APPLE_DEVICE_MCP_WDA_BUNDLE_ID
   --scale N                        APPLE_DEVICE_MCP_SCALE       screenshot pixels per point (default 2)
   --no-appletv-helper              APPLE_DEVICE_MCP_APPLETV_HELPER=off   leave out the appletv_* tools
+                                   APPLE_DEVICE_MCP_SIMULATORS=off      leave out booted simulators
                                    APPLE_DEVICE_MCP_DATA        state folder (default
                                    ~/Library/Application Support/apple-device-mcp)
 
@@ -108,7 +109,11 @@ while !argv.isEmpty {
 }
 
 let helper = useHelper ? ChildMCP(executable: ChildMCP.defaultAppleTVHelper(env: env), prefix: "appletv_") : nil
-let fleet = FleetTools(config: config, appleTV: helper)
+// APPLE_DEVICE_MCP_XCRUN points at another xcrun (the tests' stand-in for devicectl).
+let xcrun = env["APPLE_DEVICE_MCP_XCRUN"].flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/bin/xcrun"
+let simulators = (env["APPLE_DEVICE_MCP_SIMULATORS"] ?? "").lowercased() != "off"
+let fleet = FleetTools(config: config, devicectl: Devicectl(xcrun: xcrun), appleTV: helper,
+                       simctl: simulators ? Simctl(xcrun: xcrun) : nil)
 
 switch command {
 case "probe":

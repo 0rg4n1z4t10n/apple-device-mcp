@@ -53,17 +53,30 @@ extension DeviceInfo {
 /// devicectl each time.
 public final class DeviceRouter {
     public let devicectl: Devicectl
+    public let simctl: Simctl?
     private let lock = NSLock()
     private var cache: (at: Date, devices: [DeviceInfo])?
     public var cacheSeconds: TimeInterval = 5
 
-    public init(devicectl: Devicectl) { self.devicectl = devicectl }
+    public init(devicectl: Devicectl, simctl: Simctl? = nil) {
+        self.devicectl = devicectl
+        self.simctl = simctl
+    }
 
+    /// Real devices Xcode pairs with, then booted simulators.
     public func devices(fresh: Bool = false) throws -> [DeviceInfo] {
         lock.lock()
         if !fresh, let c = cache, Date().timeIntervalSince(c.at) < cacheSeconds { lock.unlock(); return c.devices }
         lock.unlock()
-        let list = try devicectl.listDevices()
+        let sims = simctl?.bootedDevices() ?? []
+        var list: [DeviceInfo]
+        do {
+            list = try devicectl.listDevices()
+        } catch {
+            if sims.isEmpty { throw error }
+            list = []
+        }
+        list += sims.filter { s in !list.contains { $0.udid == s.udid } }
         lock.lock(); cache = (Date(), list); lock.unlock()
         return list
     }

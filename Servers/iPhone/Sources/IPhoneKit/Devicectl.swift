@@ -210,6 +210,25 @@ public final class Devicectl {
         }
     }
 
+    private func runOutput(_ args: [String], timeout: TimeInterval = 60) throws -> String {
+        let r = try runner.run(xcrun, ["devicectl"] + args, timeout: timeout)
+        if r.status != 0 {
+            let detail = (r.stderr.isEmpty ? r.stdout : r.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ToolError("devicectl \(args.prefix(3).joined(separator: " ")) failed: \(detail.prefix(800))")
+        }
+        return r.stdout
+    }
+
+    /// Opens a web link or an app's deep link on the phone (Xcode 27's `process openURL`).
+    public func openURL(_ url: String, device: DeviceInfo) throws {
+        try runPlain(["device", "process", "openURL", "--device", device.identifier, url, "--activate", "--timeout", "30"], timeout: 40)
+    }
+
+    /// The text on the phone's clipboard (Xcode 27's `pasteboard paste`).
+    public func pasteboardText(device: DeviceInfo) throws -> String {
+        try runOutput(["device", "pasteboard", "paste", "--device", device.identifier, "--type", "public.utf8-plain-text", "--quiet", "--timeout", "30"], timeout: 40)
+    }
+
     private func runJSON(_ args: [String], timeout: TimeInterval = 60) throws -> Data {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("iphone-mcp-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmp) }

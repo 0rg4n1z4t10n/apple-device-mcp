@@ -16,7 +16,8 @@ With both available, touches go through CoreDevice and the element tree and aler
 WebDriverAgent. Without WebDriverAgent, `iphone_read_screen` and `iphone_tap_text` read the screen
 with on-device OCR instead.
 
-iOS 26 and earlier refuse CoreDevice remote control, so those phones use WebDriverAgent for input.
+iOS 26 and earlier mostly refuse CoreDevice remote control (some iOS 26 phones accept it with
+Xcode 27's disk image, so the server tries), and those phones use WebDriverAgent for input.
 For the picture, any iPhone on a USB cable can also be seen the way QuickTime's movie recording
 does (CoreMediaIO screen capture, iOS 8 and later, no Developer Mode); the server uses it when the
 other routes can't show the screen. macOS asks for Camera permission for the app that runs the
@@ -76,6 +77,8 @@ server the first time.
 | `iphone_home`, `iphone_app_switcher`, `iphone_spotlight`, `iphone_control_center` | System navigation |
 | `iphone_press_button`, `iphone_lock` | Home and volume buttons; lock and wake (on CoreDevice the side button toggles) |
 | `iphone_open_app`, `iphone_close_app`, `iphone_active_app` | Apps by name or bundle id; which app is in front |
+| `iphone_open_url` | Opens a web link or an app's deep link on the phone (Xcode 27) |
+| `iphone_clipboard` | Reads or sets the phone's clipboard text (Xcode 27) |
 | `iphone_list_apps`, `iphone_list_devices` | Installed apps and paired devices (Xcode's devicectl) |
 | `iphone_self_check` | Tries every route, including USB capture and the developer connection together |
 | `iphone_wait` | Pause |

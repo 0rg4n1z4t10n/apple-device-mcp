@@ -40,8 +40,10 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
     /// Throws `RemoteControlUnavailable` for phones that can't take remote input this way.
     public func checkSupported() throws {
         let d = try resolveDevice()
-        if let major = Self.majorVersion(d.osVersion), major < 27 {
-            throw RemoteControlUnavailable("\(d.name) runs iOS \(d.osVersion ?? "?"); Device Hub's remote control needs iOS 27.")
+        // iOS 27 supports it; some iOS 26 phones accept it with Xcode 27's disk image (others
+        // answer error 9021 and the driver moves on). Older versions don't have the service.
+        if let major = Self.majorVersion(d.osVersion), major < 26 {
+            throw RemoteControlUnavailable("\(d.name) runs iOS \(d.osVersion ?? "?"); Device Hub's remote control needs iOS 27 (some iOS 26 phones work too).")
         }
     }
 

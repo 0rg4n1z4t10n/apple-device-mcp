@@ -118,7 +118,7 @@ public final class IPhoneTools: ToolProvider {
         "iphone_tap", "iphone_tap_text", "iphone_double_tap", "iphone_long_press", "iphone_swipe", "iphone_scroll",
         "iphone_type_text", "iphone_press_key", "iphone_home", "iphone_app_switcher", "iphone_spotlight",
         "iphone_control_center", "iphone_open_app", "iphone_close_app", "iphone_tap_element",
-        "iphone_press_button", "iphone_alert", "iphone_lock",
+        "iphone_press_button", "iphone_alert", "iphone_lock", "iphone_open_url",
     ]
 
     public static let all: [ToolDefinition] = base.map { def in
@@ -216,6 +216,18 @@ public final class IPhoneTools: ToolProvider {
                            "filter": str("Only apps whose name or bundle id contains this."),
                            "device": str("Device name or identifier. Default: the only paired iPhone."),
                        ]), readOnly: true),
+        ToolDefinition(name: "iphone_open_url", title: "Open link",
+                       description: "Opens a web link or an app's deep link (for example myapp://path) on the iPhone, bringing the app that handles it to the front. Needs Xcode 27.",
+                       inputSchema: schema([
+                           "url": str("The URL to open."),
+                           "device": str("Device name or identifier. Default: the only paired iPhone."),
+                       ], required: ["url"])),
+        ToolDefinition(name: "iphone_clipboard", title: "Clipboard",
+                       description: "Reads the iPhone's clipboard text, or replaces it when text is given. Needs Xcode 27.",
+                       inputSchema: schema([
+                           "text": str("Text to put on the iPhone's clipboard. Leave out to read the clipboard."),
+                           "device": str("Device name or identifier. Default: the only paired iPhone."),
+                       ])),
         ToolDefinition(name: "iphone_list_devices", title: "List devices",
                        description: "Lists iPhones and other devices paired with this Mac in Xcode (devicectl).",
                        inputSchema: schema([:]), readOnly: true),
@@ -319,6 +331,22 @@ public final class IPhoneTools: ToolProvider {
             case "iphone_open_app": return try await openApp(args)
             case "iphone_list_apps": return try await listApps(args)
             case "iphone_list_devices": return try await listDevices()
+            case "iphone_open_url":
+                let url = try args.requireString("url")
+                guard let u = URL(string: url), let scheme = u.scheme, !scheme.isEmpty else {
+                    throw ToolError("\(url) isn't a URL; include the scheme, like https:// or myapp://.")
+                }
+                let d = try devicectl.resolve(try args.string("device") ?? config.defaultDevice)
+                try devicectl.openURL(url, device: d)
+                return .text("Opened \(url) on \(d.name).")
+            case "iphone_clipboard":
+                let d = try devicectl.resolve(try args.string("device") ?? config.defaultDevice)
+                if let text = try args.string("text") {
+                    try devicectl.copyToPasteboard(text, device: d)
+                    return .text("Put \(text.count) characters on \(d.name)'s clipboard.")
+                }
+                let text = try devicectl.pasteboardText(device: d)
+                return .text(JSONValue.object(["device": .string(d.name), "text": .string(text)]).jsonString())
             case "iphone_wait_for": return try await waitFor(args)
             case "iphone_ui_tree": return try await uiTree(args)
             case "iphone_tap_element": return try await tapElement(args)

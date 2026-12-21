@@ -66,7 +66,12 @@ public final class Simctl {
     public func screenshot(_ udid: String) throws -> Data {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("apple-device-mcp-sim-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        _ = try run(["io", udid, "screenshot", "--type=png", tmp.path], timeout: 60)
+        // A simulator that just booted can take over a minute for its first frame; try twice.
+        do {
+            _ = try run(["io", udid, "screenshot", "--type=png", tmp.path], timeout: 90)
+        } catch {
+            _ = try run(["io", udid, "screenshot", "--type=png", tmp.path], timeout: 120)
+        }
         guard let data = try? Data(contentsOf: tmp), !data.isEmpty else { throw ToolError("simctl saved no screenshot.") }
         return data
     }

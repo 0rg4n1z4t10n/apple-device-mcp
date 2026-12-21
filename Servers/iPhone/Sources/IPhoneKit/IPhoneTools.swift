@@ -72,9 +72,11 @@ public final class IPhoneTools: ToolProvider {
     public func selfCheckReport() async throws -> String {
         let cd = (driver as? SmartDriver)?.coreDevice ?? (driver as? CoreDeviceDriver)
         let (steps, verdict) = await SelfCheck(devicectl: devicectl, device: config.defaultDevice, coreDevice: cd).run()
+        let routes = await PhoneSetup(devicectl: devicectl).run(device: config.defaultDevice, options: PhoneSetup.Options())
         return JSONValue.object([
             "oneCableSharing": .string(verdict),
             "steps": .array(steps.map(\.json)),
+            "routes": routes,
         ]).jsonString(pretty: true)
     }
 
@@ -228,6 +230,15 @@ public final class IPhoneTools: ToolProvider {
                            "text": str("Text to put on the iPhone's clipboard. Leave out to read the clipboard."),
                            "device": str("Device name or identifier. Default: the only paired iPhone."),
                        ])),
+        ToolDefinition(name: "iphone_setup", title: "Set up the iPhone",
+                       description: "Reports which routes the iPhone offers (Device Hub input and picture, the experimental remote automation service for iOS 17 to 26, Developer Mode, AssistiveTouch) and can prepare it: pair with this Mac, mount Xcode's developer disk image, show the Developer Mode switch in Settings, or turn AssistiveTouch on or off. Only does what the arguments ask; with none it only reports.",
+                       inputSchema: schema([
+                           "pair": boolean("Pair this Mac with the phone; the phone asks to Trust it. Default false."),
+                           "mount_disk_image": boolean("Mount or update Xcode's developer disk image on the phone, as Xcode does. Default false."),
+                           "reveal_developer_mode": boolean("Show the Developer Mode switch in the phone's Settings (turning it on is done on the phone). Default false."),
+                           "assistive_touch": boolean("Turn AssistiveTouch on (true) or off (false) over USB. Leave out to keep it as is."),
+                           "device": str("Device name or identifier. Default: the only paired iPhone."),
+                       ])),
         ToolDefinition(name: "iphone_list_devices", title: "List devices",
                        description: "Lists iPhones and other devices paired with this Mac in Xcode (devicectl).",
                        inputSchema: schema([:]), readOnly: true),
@@ -331,6 +342,14 @@ public final class IPhoneTools: ToolProvider {
             case "iphone_open_app": return try await openApp(args)
             case "iphone_list_apps": return try await listApps(args)
             case "iphone_list_devices": return try await listDevices()
+            case "iphone_setup":
+                var o = PhoneSetup.Options()
+                o.pair = try args.bool("pair") ?? false
+                o.mountDiskImage = try args.bool("mount_disk_image") ?? false
+                o.revealDeveloperMode = try args.bool("reveal_developer_mode") ?? false
+                o.assistiveTouch = try args.bool("assistive_touch")
+                let report = await PhoneSetup(devicectl: devicectl).run(device: try args.string("device") ?? config.defaultDevice, options: o)
+                return .text(report.jsonString(pretty: true))
             case "iphone_open_url":
                 let url = try args.requireString("url")
                 guard let u = URL(string: url), let scheme = u.scheme, !scheme.isEmpty else {

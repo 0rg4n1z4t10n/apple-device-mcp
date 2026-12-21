@@ -433,3 +433,21 @@ final class MediaStreamTests: XCTestCase {
         XCTAssertTrue(SelfCheck.sharingVerdict(usbAlone: true, streamOpened: true, usbFramesDuring: 0, usbStillRunning: true, streamPackets: 50).hasPrefix("Probably"))
     }
 }
+
+final class SetupTests: XCTestCase {
+    func testFindsServicesInDevicectlAnswer() throws {
+        let json = try JSONValue.parse(Data(#"{"result":{"services":[{"name":"com.apple.coredevice.hid.indigo"},{"name":"com.apple.dt.testmanagerd.remote.automation"}]}}"#.utf8))
+        let s = PhoneSetup.services(in: json)
+        XCTAssertEqual(s["Device Hub input (touch, buttons, keyboard)"], true)
+        XCTAssertEqual(s["Remote automation (experimental input for iOS 17 to 26)"], true)
+        XCTAssertEqual(s["Device Hub live picture"], false)
+    }
+
+    func testLockdownUDIDMatching() {
+        XCTAssertEqual(Lockdown.normalize("00008110-001A2B3C4D5E6F"), Lockdown.normalize("00008110001a2b3c4d5e6f"))
+    }
+
+    func testIOS26TriesDeviceHub() {
+        XCTAssertEqual(CoreDeviceDriver.majorVersion("26.5.2"), 26)
+    }
+}

@@ -80,6 +80,7 @@ server the first time.
 | `iphone_open_url` | Opens a web link or an app's deep link on the phone (Xcode 27) |
 | `iphone_clipboard` | Reads or sets the phone's clipboard text (Xcode 27) |
 | `iphone_list_apps`, `iphone_list_devices` | Installed apps and paired devices (Xcode's devicectl) |
+| `iphone_setup` | Reports which routes the phone offers, and on request pairs it, mounts Xcode's disk image, shows the Developer Mode switch, or turns AssistiveTouch on or off over USB (experimental) |
 | `iphone_self_check` | Tries every route, including USB capture and the developer connection together |
 | `iphone_wait` | Pause |
 
@@ -105,6 +106,10 @@ the same call.
   clipboard and Command-V. The frontmost app isn't reported.
 - The CoreDevice input service and picture stream are private Apple API from Xcode 27 and may
   change with Xcode updates. `iphone-mcp doctor` shows whether it works on your Mac and phone.
+- Experimental, to be proven on a real phone: `iphone_setup` reads Developer Mode and changes
+  AssistiveTouch through macOS's MobileDevice framework (no Developer Mode needed), and checks
+  whether the phone offers testmanagerd's remote automation service, a possible input route for
+  iOS 17 to 26 with nothing installed. Input through that service isn't built yet.
 - While the picture stream is open, iOS blocks apps that use the camera or microphone, and a
   phone call or FaceTime ends it. Ending remote control on the phone unpairs the Mac.
 - Pinch and rotate gestures aren't exposed yet. Apps with DRM content capture black.

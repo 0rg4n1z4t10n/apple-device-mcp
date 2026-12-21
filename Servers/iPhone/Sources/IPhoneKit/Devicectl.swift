@@ -219,6 +219,19 @@ public final class Devicectl {
         return r.stdout
     }
 
+    /// What the phone's developer disk image offers (raw devicectl JSON). With `mount`, devicectl
+    /// first mounts or updates Xcode's disk image on the phone, as Xcode does when it connects.
+    public func ddiServices(device: DeviceInfo, mount: Bool) throws -> JSONValue {
+        let data = try runJSON(["device", "info", "ddiServices", "--device", device.identifier,
+                                mount ? "--auto-mount-ddis" : "--no-auto-mount-ddis", "--timeout", "90"], timeout: 120)
+        return try JSONValue.parse(data)
+    }
+
+    /// Pairs the Mac with the phone; the phone asks its owner to Trust this Mac.
+    public func pair(device: DeviceInfo) throws {
+        try runPlain(["manage", "pair", "--device", device.identifier, "--timeout", "120"], timeout: 150)
+    }
+
     /// Opens a web link or an app's deep link on the phone (Xcode 27's `process openURL`).
     public func openURL(_ url: String, device: DeviceInfo) throws {
         try runPlain(["device", "process", "openURL", "--device", device.identifier, url, "--activate", "--timeout", "30"], timeout: 40)

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Installer packages from unsigned builds can carry a quarantine flag; clear it on what we installed.
+/usr/bin/xattr -dr com.apple.quarantine /usr/local/lib/appletv-mcp 2>/dev/null || true
+exit 0

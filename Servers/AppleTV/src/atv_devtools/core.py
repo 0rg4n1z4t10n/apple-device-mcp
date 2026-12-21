@@ -1,0 +1,376 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# atv-devtools is a separate program from appletv-mcp. It links pymobiledevice3
+# (GPL-3.0-or-later) and is therefore licensed GPL-3.0-or-later. appletv-mcp talks
+# to it only over stdin/stdout, as a separate process.
+"""Developer-tools layer: what Xcode's Device Hub does with a paired Apple TV.
+
+Built on pymobiledevice3 (https://github.com/doronz88/pymobiledevice3). It reaches
+the Apple TV's RemoteXPC developer services (CoreDevice screen capture, DVT
+instruments) over a tunnel, without root:
+
+* "userspace": pymobiledevice3's own pairing with the Apple TV (made with
+  developer_pair_start / developer_pair_finish, stored under ~/.pymobiledevice3)
+  plus an in-process TCP/IP stack. Needs no Xcode.
+* "native": rides the tunnel macOS already keeps for a device paired in Xcode,
+  via remotepairingd. Needs the Apple TV paired in Xcode, no root.
+
+Screenshots also need the Developer Disk Image mounted on the Apple TV, which
+Xcode does on first use; mount_developer_image does the same.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import platform
+import queue
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+log = logging.getLogger(__name__)
+
+IS_DARWIN = platform.system() == "Darwin"
+
+
+class DevToolsError(Exception):
+    """A failure with a message meant for the agent."""
+
+
+SETUP_HINT = (
+    "To set up screenshots, either (a) pair this Mac with the Apple TV for developer use with "
+    "developer_pair_start / developer_pair_finish (on the Apple TV open Settings > Remotes and Devices > "
+    "Remote App and Devices first), or (b) pair the Apple TV in Xcode (Window > Devices and Simulators) "
+    "and set APPLETV_MCP_TUNNEL=native."
+)
+
+
+def _instance_label(inst: Any) -> str:
+    props = getattr(inst, "properties", {}) or {}
+    raw = getattr(inst, "instance", None) or props.get("name") or props.get("identifier") or "Apple TV"
+    return str(raw).split("._", 1)[0]
+
+
+def _remote_pairings() -> list[dict[str, Any]]:
+    from pymobiledevice3.pair_records import iter_remote_pair_records
+
+    out = []
+    for path in iter_remote_pair_records():
+        ident = path.name.split("remote_", 1)[1].split(".", 1)[0]
+        out.append({"identifier": ident, "record": str(path)})
+    return out
+
+
+@dataclass
+class _PairThread:
+    thread: threading.Thread
+    pin_q: "queue.Queue[str]"
+    status_q: "queue.Queue[tuple[str, Any]]"
+
+
+class DevTools:
+    """Owns one developer tunnel to one Apple TV, opened lazily."""
+
+    def __init__(self) -> None:
+        self.mode = os.environ.get("APPLETV_MCP_TUNNEL", "auto").strip().lower()
+        self.udid = os.environ.get("APPLETV_MCP_DEV_UDID") or None
+        self.auto_mount = os.environ.get("APPLETV_MCP_AUTO_MOUNT", "1") not in ("0", "false", "no")
+        self._tunnel: Any = None
+        self._rsd: Any = None
+        self._mode_used: Optional[str] = None
+        self._lock = asyncio.Lock()
+        self._pair: Optional[_PairThread] = None
+        self._mounted_checked = False
+
+    # -- status --------------------------------------------------------------
+    async def status(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "tunnel_mode_setting": self.mode,
+            "connected": self._rsd is not None,
+            "mode_in_use": self._mode_used,
+            "pymobiledevice3_pairings": [],
+        }
+        try:
+            out["pymobiledevice3_pairings"] = _remote_pairings()
+        except Exception as e:  # noqa: BLE001
+            out["pairings_error"] = str(e)
+        if self._rsd is not None:
+            props = (self._rsd.peer_info or {}).get("Properties", {})
+            out["device"] = {
+                "udid": self._rsd.udid,
+                "product_type": self._rsd.product_type,
+                "os_version": props.get("OSVersion"),
+                "build": props.get("BuildVersion"),
+                "name": props.get("DeviceName") or props.get("Name"),
+            }
+        if not out["pymobiledevice3_pairings"] and self.mode != "native":
+            out["hint"] = SETUP_HINT
+        return out
+
+    async def browse(self, timeout: float = 4.0) -> list[dict[str, Any]]:
+        """Apple TVs currently offering developer pairing (Remote App and Devices screen open)."""
+        from pymobiledevice3.bonjour import browse_remotepairing_manual_pairing
+
+        found = []
+        for inst in await browse_remotepairing_manual_pairing(timeout=timeout):
+            props = getattr(inst, "properties", {}) or {}
+            found.append(
+                {
+                    "name": _instance_label(inst),
+                    "identifier": props.get("identifier"),
+                    "port": getattr(inst, "port", None),
+                    "addresses": [getattr(a, "full_ip", str(a)) for a in getattr(inst, "addresses", [])],
+                }
+            )
+        return found
+
+    # -- pairing ---------------------------------------------------------------
+    async def pair_start(self, name: Optional[str] = None, timeout: float = 30.0) -> dict[str, Any]:
+        """Start developer pairing. Returns once the Apple TV shows a PIN (or pairing ends)."""
+        if self._pair and self._pair.thread.is_alive():
+            raise DevToolsError("A developer pairing is already waiting for its PIN. Call developer_pair_finish.")
+        pin_q: "queue.Queue[str]" = queue.Queue()
+        status_q: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+
+        def run() -> None:
+            try:
+                asyncio.run(_pair_in_thread(name, pin_q, status_q))
+            except BaseException as e:  # noqa: BLE001
+                status_q.put(("error", f"{type(e).__name__}: {e}"))
+
+        t = threading.Thread(target=run, name="devtools-pair", daemon=True)
+        self._pair = _PairThread(thread=t, pin_q=pin_q, status_q=status_q)
+        t.start()
+        kind, value = await asyncio.to_thread(_get, status_q, timeout)
+        if kind == "pin_needed":
+            return {"status": "pin_required", "device": value, "message": "Enter the PIN shown on the Apple TV with developer_pair_finish."}
+        if kind == "paired":
+            return {"status": "paired", "device": value}
+        raise DevToolsError(str(value))
+
+    async def pair_finish(self, pin: str, timeout: float = 60.0) -> dict[str, Any]:
+        if not self._pair or not self._pair.thread.is_alive():
+            raise DevToolsError("No developer pairing is waiting for a PIN. Call developer_pair_start first.")
+        self._pair.pin_q.put(pin.strip())
+        kind, value = await asyncio.to_thread(_get, self._pair.status_q, timeout)
+        self._pair = None
+        if kind == "paired":
+            await self.close()
+            return {"status": "paired", "device": value}
+        raise DevToolsError(str(value))
+
+    # -- tunnel ---------------------------------------------------------------
+    async def rsd(self) -> Any:
+        async with self._lock:
+            if self._rsd is not None:
+                return self._rsd
+            mode = self.mode
+            if mode == "auto":
+                mode = "userspace" if _remote_pairings() else ("native" if IS_DARWIN else "userspace")
+            if mode == "userspace":
+                pairings = _remote_pairings()
+                serial = self.udid
+                if serial is None:
+                    if not pairings:
+                        raise DevToolsError("No developer pairing with an Apple TV yet. " + SETUP_HINT)
+                    if len(pairings) > 1:
+                        ids = ", ".join(p["identifier"] for p in pairings)
+                        raise DevToolsError(f"Several developer pairings ({ids}). Set APPLETV_MCP_DEV_UDID to one.")
+                    serial = pairings[0]["identifier"]
+                from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
+
+                tunnel = UserspaceRsdTunnel(serial=serial, remotepairing=True)
+                try:
+                    self._rsd = await asyncio.wait_for(tunnel.aopen(), 45)
+                except Exception as e:
+                    raise DevToolsError(
+                        f"Could not open the developer tunnel to the Apple TV ({type(e).__name__}: {e}). "
+                        "Check that it is awake and on the same network."
+                    ) from e
+                self._tunnel = tunnel
+            elif mode == "native":
+                if not IS_DARWIN:
+                    raise DevToolsError("The native tunnel only works on macOS.")
+                from pymobiledevice3.remote.native_tunnel import establish_native_rsd
+
+                try:
+                    self._rsd = await asyncio.wait_for(establish_native_rsd(serial=self.udid), 45)
+                except Exception as e:
+                    raise DevToolsError(
+                        f"Could not reach an Xcode-paired Apple TV through macOS ({type(e).__name__}: {e}). "
+                        + SETUP_HINT
+                    ) from e
+            else:
+                raise DevToolsError(f"Unknown APPLETV_MCP_TUNNEL '{self.mode}'. Use auto, userspace or native.")
+            self._mode_used = mode
+            return self._rsd
+
+    async def close(self) -> None:
+        if self._tunnel is not None:
+            try:
+                await self._tunnel.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+        elif self._rsd is not None:
+            try:
+                await self._rsd.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._tunnel = None
+        self._rsd = None
+        self._mode_used = None
+
+    async def mount_developer_image(self) -> str:
+        from pymobiledevice3.services.mobile_image_mounter import auto_mount
+
+        rsd = await self.rsd()
+        await auto_mount(rsd)
+        self._mounted_checked = True
+        return "Developer Disk Image is mounted."
+
+    # -- capture -----------------------------------------------------------------
+    async def screenshot(self) -> bytes:
+        """PNG bytes of the Apple TV screen."""
+        try:
+            return await self._screenshot_once()
+        except DevToolsError:
+            raise
+        except Exception as first:  # noqa: BLE001
+            if self.auto_mount and not self._mounted_checked:
+                log.info("Screenshot failed (%s); mounting the Developer Disk Image and retrying", first)
+                try:
+                    await self.mount_developer_image()
+                except Exception as e:  # noqa: BLE001
+                    raise DevToolsError(
+                        f"Screenshot failed ({type(first).__name__}: {first}) and mounting the Developer Disk "
+                        f"Image failed too ({type(e).__name__}: {e})."
+                    ) from e
+                return await self._screenshot_once()
+            if _looks_disconnected(first):
+                await self.close()
+                return await self._screenshot_once()
+            raise DevToolsError(f"Screenshot failed: {type(first).__name__}: {first}") from first
+
+    async def _screenshot_once(self) -> bytes:
+        rsd = await self.rsd()
+        errors = []
+        try:
+            from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
+
+            async with ScreenCaptureService(rsd) as svc:
+                resp = await svc.capture_screenshot()
+            return bytes(resp["image"])
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+            log.info("CoreDevice screen capture failed: %s", e)
+        try:
+            from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+            from pymobiledevice3.services.dvt.instruments.screenshot import Screenshot
+
+            async with DvtProvider(rsd) as dvt, Screenshot(dvt) as shot:
+                return await shot.get_screenshot()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+        raise errors[-1]
+
+    async def record(self, seconds: float, path: Path, codec: str = "hevc") -> dict[str, Any]:
+        from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
+
+        rsd = await self.rsd()
+        async with ScreenCaptureService(rsd) as svc:
+            rec_id = await svc.start_screen_recording(codec=codec)
+            await asyncio.sleep(seconds)
+            rec = await svc.stop_screen_recording(rec_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("wb") as f:
+                async for chunk in rec.generator:
+                    f.write(chunk)
+        return {"path": str(path), "codec": rec.codec, "duration": rec.duration, "bytes": path.stat().st_size}
+
+
+def _looks_disconnected(e: BaseException) -> bool:
+    text = f"{type(e).__name__} {e}".lower()
+    return any(w in text for w in ("connection", "terminated", "reset", "broken pipe", "eof"))
+
+
+def _get(q: "queue.Queue[Any]", timeout: float) -> Any:
+    try:
+        return q.get(timeout=timeout)
+    except queue.Empty:
+        return ("error", f"Timed out after {timeout:.0f}s waiting for the Apple TV.")
+
+
+async def _pair_in_thread(name: Optional[str], pin_q: "queue.Queue[str]", status_q: "queue.Queue[tuple[str, Any]]") -> None:
+    """Runs pymobiledevice3's network pairing on its own loop.
+
+    pymobiledevice3 asks for the tvOS PIN with input(); here input() is replaced,
+    for this module only, by a wait on pin_q, which the MCP tool fills.
+    """
+    import pymobiledevice3.remote.tunnel_service as ts
+    from pymobiledevice3.bonjour import browse_remotepairing_manual_pairing
+    from pymobiledevice3.exceptions import RemotePairingCompletedError
+    from pymobiledevice3.remote.tunnel_service import RemotePairingManualPairingService
+
+    instances = await browse_remotepairing_manual_pairing(timeout=4.0)
+    devices: dict[str, dict[str, Any]] = {}
+    for inst in instances:
+        props = getattr(inst, "properties", {}) or {}
+        ident = props.get("identifier")
+        if not ident:
+            continue
+        label = _instance_label(inst)
+        if name and name.lower() not in str(label).lower() and name.lower() != ident.lower():
+            continue
+        d = devices.setdefault(ident, {"name": label, "port": inst.port, "addresses": []})
+        for a in getattr(inst, "addresses", []):
+            d["addresses"].append(getattr(a, "full_ip", str(a)))
+    if not devices:
+        status_q.put((
+            "error",
+            "No Apple TV is offering developer pairing. On the Apple TV open Settings > Remotes and Devices > "
+            "Remote App and Devices and keep that screen open, then try again.",
+        ))
+        return
+    if len(devices) > 1:
+        names = ", ".join(f"{d['name']} ({i})" for i, d in devices.items())
+        status_q.put(("error", f"Several Apple TVs are offering pairing: {names}. Pass `name`."))
+        return
+    ident, dev = next(iter(devices.items()))
+    label = str(dev["name"])
+
+    def fake_input(prompt: str = "") -> str:
+        status_q.put(("pin_needed", label))
+        try:
+            return pin_q.get(timeout=300)
+        except queue.Empty:
+            raise TimeoutError("No PIN was entered within 5 minutes") from None
+
+    original = getattr(ts, "input", None)
+    ts.input = fake_input  # module global shadows builtins.input for this module
+    try:
+        last_err: Optional[BaseException] = None
+        for address in sorted(dev["addresses"], key=lambda a: a.startswith("fe80")):
+            service = RemotePairingManualPairingService(ident, address, dev["port"])
+            try:
+                await service.open_stream()
+            except (OSError, asyncio.TimeoutError) as e:
+                last_err = e
+                continue
+            async with service:
+                try:
+                    await service.connect(autopair=True)
+                except RemotePairingCompletedError:
+                    pass
+            status_q.put(("paired", label))
+            return
+        status_q.put(("error", f"Could not reach {label}: {last_err}"))
+    finally:
+        if original is None:
+            try:
+                del ts.input
+            except AttributeError:
+                pass
+        else:
+            ts.input = original

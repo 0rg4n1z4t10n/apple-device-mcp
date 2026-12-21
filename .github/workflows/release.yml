@@ -1,0 +1,154 @@
+# Builds and tests every server on GitHub's public macOS runners, and publishes a
+# GitHub release when VERSION changes on the default branch. No manual steps.
+#
+# Adding a server: add a job (or a reusable workflow called with the version) that
+#   builds it, tests it and uploads its release files as one artifact. Then add the
+#   job to `release.needs` and a download step for its artifact in `release`.
+name: Build and release
+
+on:
+  push:
+    branches: [main, "dev/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    name: Read VERSION
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+  iphone:
+    name: iPhone server
+    needs: [version]
+    uses: ./.github/workflows/iphone-mcp.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  appletv:
+    name: Apple TV server
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: Servers/AppleTV
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]" pyinstaller
+
+      - name: Unit and protocol tests (source)
+        run: python -m pytest -v
+
+      - name: Build package
+        run: packaging/build_pkg.sh
+
+      - name: Test the frozen programs
+        run: |
+          APP=build/dist/appletv-mcp
+          "$APP/appletv-mcp" --version
+          "$APP/appletv-mcp" selftest
+          "$APP/atv-devtools" --selftest
+          "$APP/atv-capture" list --wait 2
+          APPLETV_MCP_EXE="$PWD/$APP/appletv-mcp" \
+          APPLETV_MCP_DEVTOOLS_HELPER="$PWD/$APP/atv-devtools" \
+            python -m pytest -v tests/test_stdio.py tests/test_devtools_helper.py
+
+      - name: Install the package and test what it installed
+        run: |
+          sudo installer -pkg build/out/*.pkg -target /
+          ls -la /usr/local/bin/appletv-mcp /usr/local/lib/appletv-mcp
+          appletv-mcp --version
+          appletv-mcp selftest
+          appletv-mcp doctor
+          APPLETV_MCP_EXE=/usr/local/bin/appletv-mcp python -m pytest -v tests/test_stdio.py
+          pkgutil --pkg-info io.github.0rg4n1z4t10n.appletv-mcp
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appletv-release
+          path: Servers/AppleTV/build/out/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [version, appletv, iphone]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read VERSION
+        id: version
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$v already exists; nothing to publish."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.exists == 'false'
+        with:
+          name: appletv-release
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.exists == 'false'
+        with:
+          name: iphone-mcp
+          path: dist
+
+      - name: Create release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          cd dist
+          shasum -a 256 * > SHA256SUMS.txt
+          cat > ../notes.md <<NOTES
+          Built and tested on GitHub's macOS runners from ${GITHUB_SHA}.
+
+          Packages are unsigned. To sign them with your own Developer ID, see Servers/AppleTV/SIGNING.md.
+          If macOS blocks an unsigned package, open System Settings > Privacy & Security and choose Open Anyway.
+
+          **Apple TV server:** install \`appletv-mcp-${V}-arm64.pkg\`, then run
+          \`claude mcp add appletv -- /usr/local/bin/appletv-mcp\`. Guide: Servers/AppleTV/README.md.
+
+          **iPhone server:** install \`iphone-mcp-${V}.pkg\`. Guide: Servers/iPhone/README.md.
+          NOTES
+          gh release create "v${V}" ./* \
+            --target "${GITHUB_SHA}" \
+            --title "v${V}" \
+            --notes-file ../notes.md \
+            --generate-notes

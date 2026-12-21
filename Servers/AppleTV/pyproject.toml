@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "appletv-mcp"
+dynamic = ["version"]
+description = "MCP server that controls and sees an Apple TV from a Mac"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT (appletv_mcp); GPL-3.0-or-later (atv_devtools helper)" }
+dependencies = [
+  "mcp>=2.4,<3",
+  "pyatv>=0.18,<0.19",
+  "pymobiledevice3>=11.80",
+  "Pillow>=10",
+  "srptools>=1,<2",  # srptools 2.x breaks pyatv pairing (pyatv issue 2934)
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+appletv-mcp = "appletv_mcp.__main__:main"
+atv-devtools = "atv_devtools.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "appletv_mcp.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

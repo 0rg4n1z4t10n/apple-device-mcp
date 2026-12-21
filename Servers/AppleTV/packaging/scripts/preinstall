@@ -1,0 +1,4 @@
+#!/bin/sh
+# Remove the previous version so no stale files are left behind.
+rm -rf /usr/local/lib/appletv-mcp
+exit 0

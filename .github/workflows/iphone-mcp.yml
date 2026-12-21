@@ -4,9 +4,14 @@
 # an unsigned WebDriverAgent runner with its re-sign script.
 name: iphone-mcp
 
-# Pushes to main are covered by the release workflow, which calls this one; a push trigger here
-# would run every job twice and queue behind itself on the shared macOS runners.
+# Pushes that touch the iPhone server are tested here (newer pushes replace older runs); the
+# release workflow calls this with a version when VERSION changes.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "Servers/iPhone/**"
+      - ".github/workflows/iphone-mcp.yml"
   pull_request:
     paths:
       - "Servers/iPhone/**"

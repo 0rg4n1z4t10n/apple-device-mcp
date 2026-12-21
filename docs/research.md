@@ -62,3 +62,11 @@ Preference order: native with nothing on the device, then an app on the device, 
 - FaceTime remote control, Apple Support screen sharing, Classroom, MDM, Universal Control and Sidecar can't serve as input from a Mac.
 - On-device app option for iOS 26+: [TouchSynthesis](https://github.com/willfaust/TouchSynthesis). Jailbreak tweaks (ZXTouch, TrollVNC) exist only for older iOS and chips; none for iOS 27.
 - Apple TV is unchanged: Companion/MRP for control, QuickTime wireless capture for the picture.
+
+## Update: devicectl map and reverse-engineering findings (21 December 2026)
+
+- Every `devicectl` command is one CoreDevice request to a daemon on the developer disk image; the full map (command, service, feature) is in the research doc. The [research-devicectl workflow](../.github/workflows/research-devicectl.yml) dumps the help text, feature lists and disk-image daemons on Xcode 26.6 and 27.1.
+- **Apple TV on tvOS 27:** Xcode 27's tvOS disk image carries `dtuhidd` (with a `remote.hid.tvremote` Siri Remote feature), `dtremotedisplayd` (live stream) and `dtscreencaptured`. Native live picture and input on Apple TV are likely; untested on hardware.
+- **iPhone on iOS 27:** an audio-only media stream is enough to make the phone accept touches.
+- **Older iOS:** possible input through Xcode 27's disk image on iOS 26 (one report); testmanagerd's `remote.automation` session (iOS and tvOS 17+) may inject events without a runner app (untested); AssistiveTouch can be switched on over USB (`pymobiledevice3 lockdown assistive-touch on`) for a USB/Bluetooth HID gadget.
+- **New in Xcode 27 devicectl:** `process openURL`, `pasteboard`, `profile install` (configuration profiles without MDM), `settings`, `simulate`, `capture`.

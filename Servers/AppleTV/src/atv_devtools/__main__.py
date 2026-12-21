@@ -32,6 +32,11 @@ SELFTEST_MODULES = [
     "pymobiledevice3.remote.core_device.hid_service",
     "pymobiledevice3.remote.core_device.display_service",
     "pymobiledevice3.remote.core_device.device_info",
+    "pymobiledevice3.remote.core_device.vnc_server",
+    "pymobiledevice3.remote.core_device.vt_jpeg",
+    "pymobiledevice3.services.amfi",
+    "pymobiledevice3.dtx_service_provider",
+    "atv_devtools.live",
 ]
 
 
@@ -69,6 +74,16 @@ async def serve() -> None:
                 result = await dt.record(float(params["seconds"]), Path(params["path"]), params.get("codec", "hevc"))
             elif method == "button":
                 result = await dt.button(int(params["usage_page"]), int(params["usage_code"]), float(params.get("hold", 0.05)))
+            elif method == "live_frame":
+                result = await dt.live_frame()
+            elif method == "live_stop":
+                result = await dt.live_stop()
+            elif method == "os_version":
+                result = await dt.os_version()
+            elif method == "developer_mode":
+                result = await dt.developer_mode(**params)
+            elif method == "remote_automation_probe":
+                result = await dt.remote_automation_probe()
             elif method == "probe":
                 result = await dt.probe(**params)
             elif method == "has_setup":

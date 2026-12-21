@@ -56,8 +56,19 @@ class DevTools:
         self._pending: dict[int, asyncio.Future] = {}
         self._ids = itertools.count(1)
         self._start_lock = asyncio.Lock()
+        self._os_major: Optional[int] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     async def _ensure(self) -> asyncio.subprocess.Process:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            # Started under another event loop (tests, or a restarted server): start afresh.
+            if self._proc is not None and self._proc.returncode is None:
+                self._proc.kill()
+            self._proc = None
+            self._pending.clear()
+            self._start_lock = asyncio.Lock()
+            self._loop = loop
         async with self._start_lock:
             if self._proc is not None and self._proc.returncode is None:
                 return self._proc
@@ -133,6 +144,35 @@ class DevTools:
 
     async def probe(self, try_screenshot: bool = True, try_button: bool = False) -> dict[str, Any]:
         return await self.call("probe", timeout=900, try_screenshot=try_screenshot, try_button=try_button)
+
+    async def live_frame(self) -> bytes:
+        data = await self.call("live_frame", timeout=120)
+        if not isinstance(data, (bytes, bytearray)):
+            raise DevToolsError("The helper returned no image.")
+        return bytes(data)
+
+    async def live_stop(self) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            try:
+                await self.call("live_stop", timeout=15)
+            except DevToolsError:
+                pass
+
+    async def os_major(self) -> Optional[int]:
+        """Major OS version of the developer-paired device, or None if it can't be reached."""
+        if self._os_major is None:
+            try:
+                v = await self.call("os_version", timeout=60)
+                self._os_major = int(str(v).split(".")[0]) if v else None
+            except (DevToolsError, ValueError):
+                return None
+        return self._os_major
+
+    async def developer_mode(self, action: str = "status") -> dict[str, Any]:
+        return await self.call("developer_mode", timeout=120, action=action)
+
+    async def remote_automation_probe(self) -> dict[str, Any]:
+        return await self.call("remote_automation_probe", timeout=180)
 
     async def has_setup(self) -> bool:
         try:

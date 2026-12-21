@@ -12,10 +12,12 @@ from a Mac on the same network.
   - *QuickTime route* (works with nothing set up): the Mac receives the Apple TV as a video device,
     exactly like QuickTime Player's New Movie Recording. The bundled `atv-capture` helper keeps the
     capture open, so frames come back in a fraction of a second. No Xcode, nothing on the TV.
-  - *Xcode route* (optional): the developer services Xcode's Device Hub uses (CoreDevice screen
-    capture, remote HID buttons, MP4 recording) over a no-root RemoteXPC tunnel, via
-    [pymobiledevice3](https://github.com/doronz88/pymobiledevice3). Xcode itself is not needed.
-    Used automatically for screenshots once you set it up.
+  - *Device Hub route* (main route on tvOS 27 once set up): the developer services Xcode's Device
+    Hub uses, over a no-root RemoteXPC tunnel via
+    [pymobiledevice3](https://github.com/doronz88/pymobiledevice3), with no Xcode needed: screen
+    capture, a live picture stream (`watch_screen`), Siri Remote buttons as HID events, MP4
+    recording. Older tvOS keeps screenshots from this route where available and falls back to the
+    QuickTime route and the Remote app protocol.
 - **State:** now playing (title, app, position, artwork), foreground app, power, volume,
   keyboard focus and the text in it.
 
@@ -53,7 +55,7 @@ Ask the agent to set things up; it walks through these with you. Each step shows
 |---|---|---|
 | Buttons, apps, typing, power | `pair_start` with `companion`, then `pair_finish` | nothing to open; the PIN appears |
 | Now playing, artwork, media keys | `pair_start` with `airplay`, then `pair_finish` | the PIN appears |
-| Optional Xcode route (Device Hub services) | `developer_pair_start`, then `developer_pair_finish` | open Settings > Remotes and Devices > Remote App and Devices first |
+| Device Hub route (tvOS 27 main route) | `developer_pair_start`, then `developer_pair_finish`; then `developer_mode` and `developer_probe` | open Settings > Remotes and Devices > Remote App and Devices first |
 
 Pairings are saved (`~/.pyatv.conf` and `~/.pymobiledevice3/`) and reused.
 
@@ -65,7 +67,10 @@ once), just as Xcode does. If the Apple TV is already paired with this Mac in Xc
 developer pairing: start the server with `APPLETV_MCP_TUNNEL=native`.
 
 After developer pairing, ask the agent to run `developer_probe`. It reports which of Device Hub's
-services (screen capture, live stream, HID input, display info) your Apple TV offers and which answer.
+services (screen capture, live stream, HID input, display info, remote automation) your Apple TV
+offers and which answer, mounting the Developer Disk Image first if needed. `developer_probe` with
+`try_button` presses Menu once through HID to confirm the button route. If Developer Mode is off,
+`developer_mode` can show its switch in Settings or turn it on (the Apple TV restarts).
 
 ## Tools
 
@@ -89,7 +94,9 @@ services (screen capture, live stream, HID input, display info) your Apple TV of
 | `capture_status`, `stop_capture` | The QuickTime-route video device and capture state |
 | `record_screen` | Xcode route: MP4 recording saved on the Mac |
 | `developer_status`, `developer_pair_start`, `developer_pair_finish`, `mount_developer_image` | Xcode route setup |
-| `developer_probe` | Xcode route: which Device Hub services the Apple TV offers and which answer |
+| `developer_probe` | Which Device Hub services the Apple TV offers and which answer |
+| `developer_mode` | Read Developer Mode, show its switch, or turn it on |
+| `remote_automation_probe` | Experimental: testmanagerd's remote automation service (tvOS 17-26 input lead) |
 | `reconnect` | Drop and reopen connections |
 
 ## Settings
@@ -100,7 +107,7 @@ services (screen capture, live stream, HID input, display info) your Apple TV of
 | `APPLETV_MCP_HOSTS` | scan with Bonjour | Comma-separated IPs to scan when Bonjour is blocked |
 | `APPLETV_MCP_STORAGE` | `~/.pyatv.conf` | Where pyatv keeps pairing credentials |
 | `APPLETV_MCP_SCREENSHOT` | `auto` | `auto` (Xcode route when set up, else QuickTime), `quicktime` or `xcode` |
-| `APPLETV_MCP_CONTROL` | `remote` | `remote` (Remote app protocol) or `xcode` (Device Hub HID) for `press` |
+| `APPLETV_MCP_CONTROL` | `auto` | `auto` (Device Hub HID on tvOS 27 when set up, else the Remote app protocol), `remote` or `xcode` |
 | `APPLETV_MCP_CAPTURE_NAME` | first Apple TV | Part of the video device's name, when several are offered |
 | `APPLETV_MCP_CAPTURE_IDLE` | `120` | Seconds without a screenshot before the capture closes |
 | `APPLETV_MCP_TUNNEL` | `auto` | `userspace` (own pairing), `native` (Xcode pairing) or `auto` |
@@ -119,8 +126,11 @@ appletv-mcp --version
 ## Limits
 
 - Protected video (most streaming apps) shows black in screenshots and recordings. The UI is fine.
-- The Xcode route's HID button codes for home and the d-pad follow the HID standard and still need a
-  check on a real Apple TV; the default Remote-app route is the tested one.
+- The Device Hub route's HID button codes follow the HID standard and still need a check on a real
+  Apple TV (`developer_probe` with `try_button`). If a Device Hub press fails, the server uses the
+  Remote app protocol instead; set `APPLETV_MCP_CONTROL=remote` to always use it.
+- Device Hub's live picture and input services ship in the tvOS 27 Developer Disk Image; tvOS 26 and
+  earlier don't have them.
 - tvOS has no accessibility tree over these routes; the agent reads the screen from screenshots.
 - Volume only works when the Apple TV controls the volume (HDMI-CEC or AirPlay speakers).
 

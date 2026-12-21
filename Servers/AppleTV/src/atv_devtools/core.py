@@ -83,6 +83,9 @@ class DevTools:
         self._lock = asyncio.Lock()
         self._pair: Optional[_PairThread] = None
         self._mounted_checked = False
+        from .live import LiveStream
+
+        self._live = LiveStream()
 
     # -- status --------------------------------------------------------------
     async def status(self) -> dict[str, Any]:
@@ -208,6 +211,10 @@ class DevTools:
             return self._rsd
 
     async def close(self) -> None:
+        try:
+            await self._live.stop()
+        except Exception:  # noqa: BLE001
+            pass
         if self._tunnel is not None:
             try:
                 await self._tunnel.aclose()
@@ -329,6 +336,7 @@ class DevTools:
             "com.apple.coredevice.appservice",
             "com.apple.instruments.dtservicehub",
             "com.apple.mobile.mobile_image_mounter.shim.remote",
+            "com.apple.dt.testmanagerd.remote.automation",
         ]
         report["key_services"] = {name: name in services for name in interesting}
         report["all_services"] = services
@@ -359,17 +367,129 @@ class DevTools:
                 step("live_stream_server", True, await disp.get_media_stream_server_status())
         except Exception as e:  # noqa: BLE001
             step("live_stream_support", False, f"{type(e).__name__}: {e}")
+        try:
+            step("developer_mode", True, await rsd.get_developer_mode_status())
+        except Exception as e:  # noqa: BLE001
+            step("developer_mode", False, f"{type(e).__name__}: {e}")
         if try_screenshot:
             try:
                 png = await self._screenshot_once()
                 step("screenshot", True, f"{len(png)} bytes")
             except Exception as e:  # noqa: BLE001
                 step("screenshot", False, f"{type(e).__name__}: {e}")
+            try:
+                png = await asyncio.wait_for(self._live.frame(rsd), 60)
+                step("live_picture", True, f"{len(png)} bytes")
+            except Exception as e:  # noqa: BLE001
+                step("live_picture", False, f"{type(e).__name__}: {e}")
+            finally:
+                await self._live.stop()
+        try:
+            step("remote_automation", True, await self.remote_automation_probe())
+        except Exception as e:  # noqa: BLE001
+            step("remote_automation", False, f"{type(e).__name__}: {e}")
         if try_button:
             try:
                 step("hid_menu_button", True, await self.button(0x0C, 0x40))
             except Exception as e:  # noqa: BLE001
                 step("hid_menu_button", False, f"{type(e).__name__}: {e}")
+        return report
+
+    async def os_version(self) -> Optional[str]:
+        rsd = await self.rsd()
+        return (rsd.peer_info or {}).get("Properties", {}).get("OSVersion")
+
+    async def live_frame(self) -> bytes:
+        """PNG of the newest frame from Device Hub's live stream (tvOS/iOS 27+)."""
+        rsd = await self.rsd()
+        try:
+            return await self._live.frame(rsd)
+        except Exception as e:  # noqa: BLE001
+            if self.auto_mount and not self._mounted_checked:
+                await self.mount_developer_image()
+                return await self._live.frame(await self.rsd())
+            raise DevToolsError(f"Live picture failed: {type(e).__name__}: {e}") from e
+
+    async def live_stop(self) -> str:
+        await self._live.stop()
+        return "stopped"
+
+    async def developer_mode(self, action: str = "status") -> dict[str, Any]:
+        """Read Developer Mode, reveal its switch in Settings, or turn it on (the device restarts)."""
+        rsd = await self.rsd()
+        out: dict[str, Any] = {}
+        try:
+            out["enabled"] = await rsd.get_developer_mode_status()
+        except Exception as e:  # noqa: BLE001
+            out["status_error"] = f"{type(e).__name__}: {e}"
+        if action == "status":
+            return out
+        from pymobiledevice3.services.amfi import AmfiService
+
+        amfi = AmfiService(rsd)
+        if action == "reveal":
+            await amfi.reveal_developer_mode_option_in_ui()
+            out["result"] = "The Developer Mode switch is now shown in Settings > Privacy & Security."
+        elif action == "enable":
+            await amfi.enable_developer_mode()
+            out["result"] = "Developer Mode was turned on; the device restarts and may ask to confirm."
+            await self.close()
+        else:
+            raise DevToolsError("action must be status, reveal or enable")
+        return out
+
+    async def remote_automation_probe(self) -> dict[str, Any]:
+        """Experimental: talk to testmanagerd's remote automation service (DDI, iOS/tvOS 17+).
+
+        The protocol is not public. This opens the service and tries the session-start calls that
+        research found in testmanagerd, reporting what the device answers. It sends no input.
+        """
+        from pymobiledevice3.dtx_service_provider import DtxServiceProvider
+
+        class RemoteAutomationProvider(DtxServiceProvider):
+            SERVICE_NAME = "com.apple.dt.testmanagerd.remote.automation"
+            RSD_SERVICE_NAME = "com.apple.dt.testmanagerd.remote.automation"
+
+        rsd = await self.rsd()
+        report: dict[str, Any] = {"service": RemoteAutomationProvider.RSD_SERVICE_NAME}
+        services = (rsd.peer_info or {}).get("Services", {})
+        report["offered"] = RemoteAutomationProvider.RSD_SERVICE_NAME in services
+        if not report["offered"]:
+            report["note"] = "Not offered. Mount the Developer Disk Image (mount_developer_image) and try again."
+            return report
+        attempts = []
+        channels = [
+            "dtxproxy:XCTDRemoteAutomationClient:XCTDRemoteAutomationSession",
+            "dtxproxy:XCTRemoteAutomationClient:XCTDRemoteAutomationSession",
+            "XCTDRemoteAutomationSession",
+            "dtxproxy:XCTestManager_IDEInterface:XCTDRemoteAutomationSession",
+        ]
+        calls = [
+            ("_XCTD_beginSessionWithClientProtocolVersion:", (1,)),
+            ("_XCTD_beginSessionWithClientProtocolVersion:", (36,)),
+            ("_XCTD_requestUnsupportedBundleIdentifiersForAutomationSessions", ()),
+        ]
+        try:
+            async with RemoteAutomationProvider(rsd) as provider:
+                report["connected"] = True
+                for ident in channels:
+                    try:
+                        chan = await asyncio.wait_for(provider.dtx.open_channel(ident), 10)
+                    except Exception as e:  # noqa: BLE001
+                        attempts.append({"channel": ident, "open": False, "error": f"{type(e).__name__}: {e}"})
+                        continue
+                    entry: dict[str, Any] = {"channel": ident, "open": True, "calls": []}
+                    for method, args in calls:
+                        try:
+                            res = await asyncio.wait_for(chan.invoke(method, *args), 10)
+                            entry["calls"].append({"method": method, "args": list(args), "result": repr(res)[:500]})
+                        except Exception as e:  # noqa: BLE001
+                            entry["calls"].append({"method": method, "args": list(args), "error": f"{type(e).__name__}: {e}"[:500]})
+                    attempts.append(entry)
+        except Exception as e:  # noqa: BLE001
+            report["connected"] = False
+            report["error"] = f"{type(e).__name__}: {e}"
+        report["attempts"] = attempts
         return report
 
     def has_setup(self) -> bool:

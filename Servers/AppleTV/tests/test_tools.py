@@ -132,7 +132,7 @@ async def test_screenshot_scales_and_reports(monkeypatch, tmp_path):
     result = await server.mcp.call_tool("screenshot", {"save_to": str(out)})
     kinds = [c.type for c in result.content]
     assert "image" in kinds
-    assert "3840x2160 via xcode route" in text_of(result)
+    assert "3840x2160 via Device Hub screenshot" in text_of(result)
     assert out.read_bytes() == buf.getvalue()
 
 
@@ -164,3 +164,51 @@ async def test_xcode_route_buttons(monkeypatch):
     await server.mcp.call_tool("press", {"button": "select", "action": "hold", "route": "xcode"})
     assert sent == [(0x0C, 0x40, 0.05), (0x0C, 0x41, 1.0)]
     assert "no HID mapping" in await call_error("press", {"button": "guide", "route": "xcode"})
+
+
+async def test_auto_route_uses_device_hub_on_tvos_27(monkeypatch, fake):
+    log, _ = fake
+    sent = []
+
+    async def button(page, code, hold=0.05):
+        sent.append((page, code))
+        return "ok"
+
+    async def yes():
+        return True
+
+    async def major27():
+        return 27
+
+    async def major26():
+        return 26
+
+    monkeypatch.setattr(server.devtools, "button", button)
+    monkeypatch.setattr(server.devtools, "has_setup", yes)
+    monkeypatch.setattr(server.devtools, "os_major", major27)
+    await server.mcp.call_tool("press", {"button": "down"})
+    assert sent == [(0x0C, 0x43)] and log == []
+    monkeypatch.setattr(server.devtools, "os_major", major26)
+    await server.mcp.call_tool("press", {"button": "down"})
+    assert log == [("down", (const.InputAction.SingleTap,))]
+
+
+async def test_auto_route_falls_back_to_remote_protocol(monkeypatch, fake):
+    from appletv_mcp.devtools import DevToolsError
+
+    log, _ = fake
+
+    async def broken(page, code, hold=0.05):
+        raise DevToolsError("dtuhidd not available")
+
+    async def yes():
+        return True
+
+    async def major27():
+        return 27
+
+    monkeypatch.setattr(server.devtools, "button", broken)
+    monkeypatch.setattr(server.devtools, "has_setup", yes)
+    monkeypatch.setattr(server.devtools, "os_major", major27)
+    await server.mcp.call_tool("press", {"button": "select"})
+    assert log == [("select", (const.InputAction.SingleTap,))]

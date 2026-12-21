@@ -119,19 +119,36 @@ public final class Simctl {
     }
 
     /// Records the screen for `seconds` to an .mp4 (simctl io recordVideo, stopped with Ctrl-C).
+    /// The clock starts once simctl says the recording started, which can take a few seconds.
     public func record(_ udid: String, seconds: Double, to path: String) throws {
+        try? FileManager.default.removeItem(atPath: path)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: xcrun)
         p.arguments = ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", path]
+        let err = Pipe()
         p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
+        p.standardError = err
+        final class Started: @unchecked Sendable {
+            let lock = NSLock()
+            var text = ""
+            var started: Bool { lock.lock(); defer { lock.unlock() }; return text.localizedCaseInsensitiveContains("recording started") }
+            func add(_ d: Data) { lock.lock(); text += String(decoding: d, as: UTF8.self); lock.unlock() }
+        }
+        let started = Started()
+        err.fileHandleForReading.readabilityHandler = { h in started.add(h.availableData) }
         try p.run()
+        let startDeadline = Date().addingTimeInterval(20)
+        while !started.started && p.isRunning && Date() < startDeadline { Thread.sleep(forTimeInterval: 0.1) }
         Thread.sleep(forTimeInterval: seconds)
         p.interrupt()
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = Date().addingTimeInterval(30)
         while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
         if p.isRunning { p.terminate() }
-        guard FileManager.default.fileExists(atPath: path) else { throw ToolError("simctl saved no recording.") }
+        err.fileHandleForReading.readabilityHandler = nil
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+        guard size > 0 else {
+            throw ToolError("simctl saved no recording. \(started.text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(400))")
+        }
     }
 
     /// Details about one simulator (simctl's own JSON for it).

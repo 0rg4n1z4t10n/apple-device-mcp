@@ -21,6 +21,9 @@ async def test_helper_roundtrip(monkeypatch, tmp_path):
         st = await dt.status()
         assert st["connected"] is False
         assert st["pymobiledevice3_pairings"] == []
+        probe = await dt.probe()
+        assert probe["steps"][0]["step"] == "tunnel" and probe["steps"][0]["ok"] is False
+        assert "developer pairing" in probe["steps"][0]["detail"].lower()
         try:
             await dt.screenshot()
             raise AssertionError("screenshot should fail without a pairing")

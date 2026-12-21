@@ -64,6 +64,9 @@ The optional Xcode route mounts Apple's Developer Disk Image on the Apple TV the
 once), just as Xcode does. If the Apple TV is already paired with this Mac in Xcode, you can skip
 developer pairing: start the server with `APPLETV_MCP_TUNNEL=native`.
 
+After developer pairing, ask the agent to run `developer_probe`. It reports which of Device Hub's
+services (screen capture, live stream, HID input, display info) your Apple TV offers and which answer.
+
 ## Tools
 
 | Tool | What it does |
@@ -86,6 +89,7 @@ developer pairing: start the server with `APPLETV_MCP_TUNNEL=native`.
 | `capture_status`, `stop_capture` | The QuickTime-route video device and capture state |
 | `record_screen` | Xcode route: MP4 recording saved on the Mac |
 | `developer_status`, `developer_pair_start`, `developer_pair_finish`, `mount_developer_image` | Xcode route setup |
+| `developer_probe` | Xcode route: which Device Hub services the Apple TV offers and which answer |
 | `reconnect` | Drop and reopen connections |
 
 ## Settings

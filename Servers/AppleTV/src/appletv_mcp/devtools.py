@@ -131,6 +131,9 @@ class DevTools:
     async def button(self, usage_page: int, usage_code: int, hold: float = 0.05) -> str:
         return await self.call("button", timeout=60, usage_page=usage_page, usage_code=usage_code, hold=hold)
 
+    async def probe(self, try_screenshot: bool = True, try_button: bool = False) -> dict[str, Any]:
+        return await self.call("probe", timeout=900, try_screenshot=try_screenshot, try_button=try_button)
+
     async def has_setup(self) -> bool:
         try:
             return bool(await self.call("has_setup", timeout=20))

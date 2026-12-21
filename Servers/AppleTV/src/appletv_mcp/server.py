@@ -558,6 +558,17 @@ async def developer_pair_finish(pin: str) -> dict[str, Any]:
 
 
 @tool()
+async def developer_probe(try_screenshot: bool = True, try_button: bool = False) -> dict[str, Any]:
+    """Optional Xcode route: check which of Xcode Device Hub's services this Apple TV offers and which answer.
+
+    Opens the developer tunnel (pair first with developer_pair_start/finish, or use an Xcode pairing),
+    lists the developer services, mounts the Developer Disk Image if they are missing, and tries display
+    info, live-stream support, a screenshot and (only with try_button) one Menu press through HID.
+    """
+    return await devtools.probe(try_screenshot=try_screenshot, try_button=try_button)
+
+
+@tool()
 async def mount_developer_image() -> str:
     """Optional Xcode route: mount Apple's Developer Disk Image on the Apple TV (only for record_screen / backend xcode)."""
     return await devtools.mount_developer_image()

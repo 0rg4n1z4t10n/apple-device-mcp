@@ -296,6 +296,82 @@ class DevTools:
             raise DevToolsError(f"HID button failed: {type(e).__name__}: {e}") from e
         return f"pressed 0x{usage_page:02X}/0x{usage_code:02X}"
 
+    async def probe(self, try_screenshot: bool = True, try_button: bool = False) -> dict[str, Any]:
+        """Report which Device Hub (CoreDevice) services this Apple TV offers and which ones answer.
+
+        Read-only unless try_button is set (then it presses the Menu button once through HID).
+        """
+        report: dict[str, Any] = {"steps": []}
+
+        def step(name: str, ok: bool, detail: Any = None) -> None:
+            report["steps"].append({"step": name, "ok": ok, **({"detail": detail} if detail is not None else {})})
+
+        try:
+            rsd = await self.rsd()
+            step("tunnel", True, self._mode_used)
+        except Exception as e:  # noqa: BLE001
+            step("tunnel", False, f"{type(e).__name__}: {e}")
+            return report
+        props = (rsd.peer_info or {}).get("Properties", {})
+        services = sorted((rsd.peer_info or {}).get("Services", {}).keys())
+        report["device"] = {
+            "product_type": rsd.product_type,
+            "os_version": props.get("OSVersion"),
+            "build": props.get("BuildVersion"),
+        }
+        report["service_count"] = len(services)
+        interesting = [
+            "com.apple.coredevice.screencaptureservice",
+            "com.apple.coredevice.displayservice",
+            "com.apple.coredevice.hid.indigo",
+            "com.apple.coredevice.hid.universalhidservice",
+            "com.apple.coredevice.deviceinfo",
+            "com.apple.coredevice.appservice",
+            "com.apple.instruments.dtservicehub",
+            "com.apple.mobile.mobile_image_mounter.shim.remote",
+        ]
+        report["key_services"] = {name: name in services for name in interesting}
+        report["all_services"] = services
+        if not any(report["key_services"][n] for n in interesting[:4]):
+            report["note"] = "Developer services are missing; they appear once the Developer Disk Image is mounted."
+            try:
+                await self.mount_developer_image()
+                step("mount_developer_image", True)
+                await self.close()
+                rsd = await self.rsd()
+                services = sorted((rsd.peer_info or {}).get("Services", {}).keys())
+                report["key_services"] = {name: name in services for name in interesting}
+                report["all_services"] = services
+            except Exception as e:  # noqa: BLE001
+                step("mount_developer_image", False, f"{type(e).__name__}: {e}")
+        try:
+            from pymobiledevice3.remote.core_device.device_info import DeviceInfoService
+
+            async with DeviceInfoService(rsd) as info:
+                step("display_info", True, await info.get_display_info())
+        except Exception as e:  # noqa: BLE001
+            step("display_info", False, f"{type(e).__name__}: {e}")
+        try:
+            from pymobiledevice3.remote.core_device.display_service import DisplayService
+
+            async with DisplayService(rsd) as disp:
+                step("live_stream_support", True, await disp.get_media_support_info())
+                step("live_stream_server", True, await disp.get_media_stream_server_status())
+        except Exception as e:  # noqa: BLE001
+            step("live_stream_support", False, f"{type(e).__name__}: {e}")
+        if try_screenshot:
+            try:
+                png = await self._screenshot_once()
+                step("screenshot", True, f"{len(png)} bytes")
+            except Exception as e:  # noqa: BLE001
+                step("screenshot", False, f"{type(e).__name__}: {e}")
+        if try_button:
+            try:
+                step("hid_menu_button", True, await self.button(0x0C, 0x40))
+            except Exception as e:  # noqa: BLE001
+                step("hid_menu_button", False, f"{type(e).__name__}: {e}")
+        return report
+
     def has_setup(self) -> bool:
         return bool(_remote_pairings()) or self.mode == "native"
 

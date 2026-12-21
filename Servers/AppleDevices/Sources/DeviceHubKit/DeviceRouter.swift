@@ -56,7 +56,10 @@ public final class DeviceRouter {
     public let simctl: Simctl?
     private let lock = NSLock()
     private var cache: (at: Date, devices: [DeviceInfo])?
-    public var cacheSeconds: TimeInterval = 5
+    /// The simulators simctl last listed, kept when a later listing fails (CoreSimulator can be
+    /// too busy to answer for a while), so a booted simulator doesn't vanish between calls.
+    private var lastSimulators: [DeviceInfo] = []
+    public var cacheSeconds: TimeInterval = 10
 
     public init(devicectl: Devicectl, simctl: Simctl? = nil) {
         self.devicectl = devicectl
@@ -68,7 +71,15 @@ public final class DeviceRouter {
         lock.lock()
         if !fresh, let c = cache, Date().timeIntervalSince(c.at) < cacheSeconds { lock.unlock(); return c.devices }
         lock.unlock()
-        let sims = simctl?.bootedDevices() ?? []
+        var sims: [DeviceInfo] = []
+        if let simctl {
+            if let fresh = simctl.bootedDevices() {
+                sims = fresh
+                lock.lock(); lastSimulators = fresh; lock.unlock()
+            } else {
+                lock.lock(); sims = lastSimulators; lock.unlock()
+            }
+        }
         var list: [DeviceInfo]
         do {
             list = try devicectl.listDevices()
@@ -82,7 +93,12 @@ public final class DeviceRouter {
     }
 
     public func resolve(_ query: String?) throws -> DeviceInfo {
-        try Self.pick(devices(), query: query)
+        do {
+            return try Self.pick(devices(), query: query)
+        } catch is NotFound {
+            // A device may have just been connected or booted: look once more without the cache.
+            return try Self.pick(devices(fresh: true), query: query)
+        }
     }
 
     /// An exact identifier, UDID or name, then a unique partial name; with no query, the only

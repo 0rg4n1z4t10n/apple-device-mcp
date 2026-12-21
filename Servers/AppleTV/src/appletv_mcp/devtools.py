@@ -128,6 +128,15 @@ class DevTools:
     async def record(self, seconds: float, path: Path, codec: str = "hevc") -> dict[str, Any]:
         return await self.call("record", timeout=seconds + 120, seconds=seconds, path=str(path), codec=codec)
 
+    async def button(self, usage_page: int, usage_code: int, hold: float = 0.05) -> str:
+        return await self.call("button", timeout=60, usage_page=usage_page, usage_code=usage_code, hold=hold)
+
+    async def has_setup(self) -> bool:
+        try:
+            return bool(await self.call("has_setup", timeout=20))
+        except DevToolsError:
+            return False
+
     async def mount_developer_image(self) -> str:
         return await self.call("mount", timeout=600)
 

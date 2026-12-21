@@ -31,21 +31,45 @@ from .remote import (
 log = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
-Controls an Apple TV on the local network the way the Siri Remote and the iOS Remote app do,
-and sees its screen the way Xcode and QuickTime do.
+Controls an Apple TV on the local network with the same protocol as the iOS Remote app, and sees
+its screen the same way QuickTime Player's New Movie Recording does (the Mac receives the Apple TV
+as a video device). Nothing is installed on the Apple TV and Xcode is not needed.
 
 Typical loop: screenshot -> press/press_sequence/type_text/open_app -> screenshot again.
+Use watch_screen for a short live look (animations, loading, playback).
 First use: discover, then pair_start + pair_finish for "companion" (buttons, apps, typing, power)
-and "airplay" (now playing). Screenshots need developer_pair_start + developer_pair_finish once,
-or an Apple TV paired in Xcode. Each pairing shows a PIN on the TV that the user reads out.
+and "airplay" (now playing). Each pairing shows a PIN on the TV that the user reads out.
+The first screenshot may make macOS ask for Camera access and the TV ask to allow this Mac.
 Navigation on tvOS is focus-based: move with up/down/left/right, activate with select, go back with menu.
 """
 
 remote = RemoteManager()
 devtools = DevTools()
+live = quicktime.LiveCapture()
 mcp = MCPServer(name="appletv", version=__version__, instructions=INSTRUCTIONS)
 
 SCREENSHOT_BACKEND = os.environ.get("APPLETV_MCP_SCREENSHOT", "auto").lower()
+CONTROL_ROUTE = os.environ.get("APPLETV_MCP_CONTROL", "remote").lower()
+
+# Siri Remote buttons as HID usages (page, code) for the Xcode route (CoreDevice remote HID,
+# what Device Hub uses). Consumer-page Menu usages are standard HID; home is the AC Home usage.
+HID_BUTTONS: dict[str, tuple[int, int]] = {
+    "up": (0x0C, 0x42),
+    "down": (0x0C, 0x43),
+    "left": (0x0C, 0x44),
+    "right": (0x0C, 0x45),
+    "select": (0x0C, 0x41),
+    "menu": (0x0C, 0x40),
+    "home": (0x0C, 0x223),
+    "play_pause": (0x0C, 0xCD),
+    "volume_up": (0x0C, 0xE9),
+    "volume_down": (0x0C, 0xEA),
+}
+BACKENDS = {
+    "quicktime": ["quicktime"],
+    "xcode": ["devtools"],
+    "devtools": ["devtools"],
+}
 
 
 def tool(*dargs: Any, **dkwargs: Any):
@@ -166,6 +190,7 @@ async def press(
     action: Literal["single", "double", "hold"] = "single",
     repeat: int = 1,
     delay: float = 0.15,
+    route: Optional[Literal["remote", "xcode"]] = None,
     device: Optional[str] = None,
 ) -> str:
     """Press a Siri Remote button.
@@ -173,12 +198,28 @@ async def press(
     Buttons: up, down, left, right, select, menu (back), home (TV button), top_menu, play_pause, play, pause,
     stop, next, previous, skip_forward, skip_backward, volume_up, volume_down, channel_up, channel_down,
     guide, control_center, screensaver, sleep (power off), wake (power on). `action` applies to the d-pad, select,
-    menu and home (hold home = app switcher hint; hold select = context menu).
+    menu and home (hold select = context menu).
+    route: "remote" (default) uses the iOS Remote app's protocol. "xcode" sends the button as a HID event through
+    Apple's developer service, as Xcode's Device Hub does (needs developer pairing; d-pad, select, menu, home,
+    play_pause and volume only).
     """
     name = normalize_button(button)
     act = normalize_action(action)
     if repeat < 1 or repeat > 50:
         raise ValueError("repeat must be between 1 and 50")
+    if (route or CONTROL_ROUTE) == "xcode":
+        if name not in HID_BUTTONS:
+            raise ValueError(f"{name} has no HID mapping; use route remote")
+        page, code = HID_BUTTONS[name]
+        hold = 1.0 if action == "hold" else 0.05
+        for i in range(repeat):
+            await devtools.button(page, code, hold)
+            if action == "double":
+                await asyncio.sleep(0.08)
+                await devtools.button(page, code, hold)
+            if i + 1 < repeat:
+                await asyncio.sleep(delay)
+        return f"Pressed {name} via Xcode route" + (f" x{repeat}" if repeat > 1 else "")
     atv = await remote.connect(device)
     for i in range(repeat):
         await send_button(atv, name, act)
@@ -206,6 +247,12 @@ async def press_sequence(buttons: list[str], delay: float = 0.35, device: Option
         if i + 1 < len(buttons):
             await asyncio.sleep(delay)
     return "Pressed " + ", ".join(done)
+
+
+@tool()
+async def hid_button(usage_page: int, usage_code: int, hold: float = 0.05) -> str:
+    """Xcode route: send any HID button (usage page and code, e.g. 0x0C/0x40) through Apple's developer HID service."""
+    return await devtools.button(usage_page, usage_code, hold)
 
 
 @tool()
@@ -378,23 +425,26 @@ async def volume(level: Optional[float] = None, step: Optional[Literal["up", "do
 # --------------------------------------------------------------------------- seeing the screen
 
 
-async def _grab(device: Optional[str], backend: str) -> tuple[bytes, str]:
-    backend = (backend or SCREENSHOT_BACKEND).lower()
-    errors: list[str] = []
-    order = {"auto": ["devtools", "quicktime"], "devtools": ["devtools"], "xcode": ["devtools"], "quicktime": ["quicktime"]}.get(backend)
+async def _grab(device: Optional[str], backend: Optional[str]) -> tuple[bytes, str]:
+    choice = (backend or SCREENSHOT_BACKEND).lower()
+    if choice == "auto":
+        # Prefer Apple's developer screenshot service when this Mac is set up for it, as Xcode is;
+        # otherwise, and as a fallback, the QuickTime capture.
+        order = ["devtools", "quicktime"] if await devtools.has_setup() else ["quicktime"]
+    else:
+        order = BACKENDS.get(choice)
     if order is None:
-        raise ValueError("backend must be auto, devtools or quicktime")
+        raise ValueError("backend must be auto, quicktime or xcode")
+    errors: list[str] = []
     for b in order:
         try:
             if b == "devtools":
-                return await devtools.screenshot(), "devtools"
-            name = None
-            if device:
-                name = device
-            return await quicktime.snapshot(name=name), "quicktime"
+                return await devtools.screenshot(), "xcode route"
+            png, _info = await live.frame(name=device or None)
+            return png, "QuickTime route"
         except (DevToolsError, quicktime.QuickTimeError) as e:
-            errors.append(f"{b}: {e}")
-    raise ToolError("Could not take a screenshot. " + " | ".join(errors))
+            errors.append(f"{'xcode' if b == 'devtools' else b}: {e}")
+    raise ToolError("Could not see the Apple TV screen. " + " | ".join(errors))
 
 
 @tool(structured_output=False)
@@ -402,14 +452,15 @@ async def screenshot(
     max_width: int = 1280,
     format: Literal["jpeg", "png"] = "jpeg",
     save_to: Optional[str] = None,
-    backend: Literal["auto", "devtools", "quicktime"] = "auto",
+    backend: Optional[Literal["quicktime", "xcode", "auto"]] = None,
     device: Optional[str] = None,
 ) -> list[Any]:
-    """See the Apple TV screen. Returns the image (scaled to max_width; 0 keeps full 4K size).
+    """See the Apple TV screen now. Returns the image (scaled to max_width; 0 keeps full size).
 
+    The picture comes from the QuickTime route: the Mac receives the Apple TV as a video device, as in
+    QuickTime Player > New Movie Recording. The capture stays open between calls, so repeat calls are fast.
     save_to: optional file path to also save the full-resolution PNG.
-    backend: devtools (Xcode route, needs developer pairing), quicktime (QuickTime route, needs the Apple TV
-    paired in Xcode and Camera permission), or auto (try devtools, then quicktime).
+    backend: leave unset. "xcode" uses Apple's developer screenshot service (opt-in, needs developer pairing).
     """
     png, used = await _grab(device, backend)
     if save_to:
@@ -423,30 +474,57 @@ async def screenshot(
 
 @tool(structured_output=False)
 async def watch_screen(
-    frames: int = 3,
-    interval: float = 1.0,
+    seconds: float = 3.0,
+    fps: float = 2.0,
     max_width: int = 960,
-    backend: Literal["auto", "devtools", "quicktime"] = "auto",
+    backend: Optional[Literal["quicktime", "xcode", "auto"]] = None,
     device: Optional[str] = None,
 ) -> list[Any]:
-    """A short live look: several screenshots `interval` seconds apart (for animations, loading, playback)."""
-    if frames < 1 or frames > 10:
-        raise ValueError("frames must be 1-10")
+    """Live look at the Apple TV: frames from the running capture for `seconds` at `fps` (at most 20 frames).
+
+    Use it to follow animations, loading screens, scrolling or playback after pressing a button.
+    """
+    frames = max(1, min(20, int(round(seconds * fps)) or 1))
+    interval = 1.0 / fps if fps > 0 else 1.0
     out: list[Any] = []
     start = time.monotonic()
     for i in range(frames):
+        t0 = time.monotonic()
         png, used = await _grab(device, backend)
         data, fmt, _ = images.prepare(png, max_width=max_width)
-        out.append(f"frame {i + 1} at +{time.monotonic() - start:.1f}s ({used})")
+        out.append(f"frame {i + 1}/{frames} at +{time.monotonic() - start:.1f}s ({used})")
         out.append(Image(data=data, format=fmt))
         if i + 1 < frames:
-            await asyncio.sleep(interval)
+            await asyncio.sleep(max(0.0, interval - (time.monotonic() - t0)))
     return out
 
 
 @tool()
+async def capture_status() -> dict[str, Any]:
+    """The QuickTime-route picture: video devices macOS offers, and whether the capture is running."""
+    out: dict[str, Any] = {"running": live.running, "current": live.info or None}
+    try:
+        out["devices"] = await quicktime.list_devices(wait=4)
+    except quicktime.QuickTimeError as e:
+        out["devices"] = {"unavailable": str(e)}
+    if not out.get("devices"):
+        out["hint"] = (
+            "No Apple TV video device yet. Check that QuickTime Player > File > New Movie Recording lists the "
+            "Apple TV under the record button's arrow menu, with the Apple TV awake and on the same network."
+        )
+    return out
+
+
+@tool()
+async def stop_capture() -> str:
+    """Stop receiving the Apple TV picture (it also stops by itself after two idle minutes)."""
+    await live.close()
+    return "Capture stopped"
+
+
+@tool()
 async def record_screen(seconds: float = 10.0, path: Optional[str] = None, codec: Literal["hevc", "h264"] = "hevc") -> dict[str, Any]:
-    """Record the Apple TV screen to an MP4 file on this Mac (developer route). Returns the file path."""
+    """Optional Xcode route: record the screen to an MP4 on this Mac. Needs developer pairing (developer_pair_start)."""
     if seconds <= 0 or seconds > 600:
         raise ValueError("seconds must be between 0 and 600")
     dest = Path(path).expanduser() if path else Path.home() / "Movies" / f"AppleTV {time.strftime('%Y-%m-%d %H.%M.%S')}.mp4"
@@ -458,18 +536,14 @@ async def record_screen(seconds: float = 10.0, path: Optional[str] = None, codec
 
 @tool()
 async def developer_status() -> dict[str, Any]:
-    """Screenshot setup: developer pairings, tunnel state, the device behind it, and QuickTime capture devices."""
-    out = await devtools.status()
-    try:
-        out["quicktime_devices"] = await quicktime.list_devices(wait=3)
-    except quicktime.QuickTimeError as e:
-        out["quicktime_devices"] = {"unavailable": str(e)}
-    return out
+    """Optional Xcode route: developer pairings and tunnel state. Not needed for screenshots."""
+    return await devtools.status()
 
 
 @tool()
 async def developer_pair_start(name: Optional[str] = None) -> dict[str, Any]:
-    """Pair this Mac with the Apple TV for developer services (screenshots, recording), like Xcode does.
+    """Optional Xcode route: pair this Mac with the Apple TV for developer services (recording, backup screenshots).
+    Not needed for normal use.
 
     First ask the user to open Settings > Remotes and Devices > Remote App and Devices on the Apple TV.
     A PIN then appears on the TV; ask the user for it and call developer_pair_finish.
@@ -485,7 +559,7 @@ async def developer_pair_finish(pin: str) -> dict[str, Any]:
 
 @tool()
 async def mount_developer_image() -> str:
-    """Mount the Developer Disk Image on the Apple TV (needed for screenshots; downloads it the first time)."""
+    """Optional Xcode route: mount Apple's Developer Disk Image on the Apple TV (only for record_screen / backend xcode)."""
     return await devtools.mount_developer_image()
 
 
@@ -493,6 +567,7 @@ async def mount_developer_image() -> str:
 async def reconnect(device: Optional[str] = None) -> str:
     """Drop and reopen connections (use after the Apple TV restarted or changed networks)."""
     await remote.close()
+    await live.close()
     try:
         await devtools.call("close", timeout=15)
     except DevToolsError:

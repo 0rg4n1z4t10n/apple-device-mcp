@@ -123,12 +123,16 @@ async def test_screenshot_scales_and_reports(monkeypatch, tmp_path):
     async def fake_shot():
         return buf.getvalue()
 
+    async def yes():
+        return True
+
     monkeypatch.setattr(server.devtools, "screenshot", fake_shot)
+    monkeypatch.setattr(server.devtools, "has_setup", yes)
     out = tmp_path / "full.png"
     result = await server.mcp.call_tool("screenshot", {"save_to": str(out)})
     kinds = [c.type for c in result.content]
     assert "image" in kinds
-    assert "3840x2160 via devtools" in text_of(result)
+    assert "3840x2160 via xcode route" in text_of(result)
     assert out.read_bytes() == buf.getvalue()
 
 
@@ -138,7 +142,25 @@ async def test_screenshot_errors_explain_both_routes(monkeypatch):
     async def no_dev():
         raise DevToolsError("no developer pairing")
 
+    async def yes():
+        return True
+
     monkeypatch.setattr(server.devtools, "screenshot", no_dev)
+    monkeypatch.setattr(server.devtools, "has_setup", yes)
     monkeypatch.setenv("APPLETV_MCP_CAPTURE_HELPER", "/nonexistent/atv-capture")
     msg = await call_error("screenshot", {})
-    assert "devtools: no developer pairing" in msg and "quicktime:" in msg
+    assert "xcode: no developer pairing" in msg and "quicktime:" in msg
+
+
+async def test_xcode_route_buttons(monkeypatch):
+    sent = []
+
+    async def button(page, code, hold=0.05):
+        sent.append((page, code, hold))
+        return "ok"
+
+    monkeypatch.setattr(server.devtools, "button", button)
+    await server.mcp.call_tool("press", {"button": "back", "route": "xcode"})
+    await server.mcp.call_tool("press", {"button": "select", "action": "hold", "route": "xcode"})
+    assert sent == [(0x0C, 0x40, 0.05), (0x0C, 0x41, 1.0)]
+    assert "no HID mapping" in await call_error("press", {"button": "guide", "route": "xcode"})

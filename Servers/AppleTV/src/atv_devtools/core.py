@@ -275,6 +275,30 @@ class DevTools:
             errors.append(e)
         raise errors[-1]
 
+    async def button(self, usage_page: int, usage_code: int, hold: float = 0.05) -> str:
+        """Press a HID button through CoreDevice's remote HID service, as Xcode's Device Hub does."""
+        from pymobiledevice3.remote.core_device.hid_service import (
+            HID_BUTTON_STATE_DOWN,
+            HID_BUTTON_STATE_UP,
+            IndigoHIDService,
+        )
+
+        rsd = await self.rsd()
+        try:
+            async with IndigoHIDService(rsd) as hid:
+                await hid.send_button(usage_page, usage_code, HID_BUTTON_STATE_DOWN)
+                await asyncio.sleep(max(0.02, hold))
+                await hid.send_button(usage_page, usage_code, HID_BUTTON_STATE_UP)
+        except Exception as e:  # noqa: BLE001
+            if self.auto_mount and not self._mounted_checked:
+                await self.mount_developer_image()
+                return await self.button(usage_page, usage_code, hold)
+            raise DevToolsError(f"HID button failed: {type(e).__name__}: {e}") from e
+        return f"pressed 0x{usage_page:02X}/0x{usage_code:02X}"
+
+    def has_setup(self) -> bool:
+        return bool(_remote_pairings()) or self.mode == "native"
+
     async def record(self, seconds: float, path: Path, codec: str = "hevc") -> dict[str, Any]:
         from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService
 

@@ -7,6 +7,9 @@
 // Usage:
 //   atv-capture list [--wait SECONDS]
 //   atv-capture snapshot [--name SUBSTRING] [--out FILE.png] [--wait SECONDS] [--skip FRAMES]
+//   atv-capture serve [--name SUBSTRING] [--wait SECONDS]
+//       Keeps the capture running. Prints {"ready":...} once the first frame arrives, then answers
+//       one JSON line per stdin command: "frame /path/out.png" writes the newest frame; "quit" exits.
 //
 // Prints JSON on stdout. Exit code 0 on success, 1 on failure (JSON {"error": ...}).
 
@@ -78,9 +81,20 @@ func waitForDevices(seconds: Double, matching: ((AVCaptureDevice) -> Bool)? = ni
     return found
 }
 
+func looksLikeAppleTV(_ d: AVCaptureDevice) -> Bool {
+    let s = (d.modelID + " " + d.localizedName).lowercased()
+    return s.contains("appletv") || s.contains("apple tv")
+}
+
 func isScreenSource(_ d: AVCaptureDevice) -> Bool {
     // Webcams are video-only; screen capture devices from Apple hardware are muxed.
-    d.hasMediaType(.muxed) || d.modelID.lowercased().contains("ios") || d.modelID.lowercased().contains("appletv")
+    d.hasMediaType(.muxed) || looksLikeAppleTV(d) || d.modelID.lowercased().contains("ios")
+}
+
+// With no name given, prefer something that looks like an Apple TV, then any screen source.
+func pickDevice(_ devices: [AVCaptureDevice], name: String?) -> AVCaptureDevice? {
+    if let n = name { return devices.first { $0.localizedName.lowercased().contains(n) } }
+    return devices.first(where: looksLikeAppleTV) ?? devices.first(where: isScreenSource)
 }
 
 final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -89,19 +103,40 @@ final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     var image: CGImage?
     let done = DispatchSemaphore(value: 0)
     let ctx = CIContext()
+    // Serve mode keeps a reference to the newest pixel buffer and converts it only when asked,
+    // so a 4K stream costs nothing between requests.
+    private let lock = NSLock()
+    private var latest: CVPixelBuffer?
+    private var latestAt = Date.distantPast
+    var keepLatest = false
 
     init(skip: Int) { self.skip = skip }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard image == nil else { return }
         count += 1
         if count <= skip { return }
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let ci = CIImage(cvPixelBuffer: pb)
-        if let cg = ctx.createCGImage(ci, from: ci.extent) {
-            image = cg
-            done.signal()
+        if keepLatest {
+            lock.lock(); latest = pb; latestAt = Date(); lock.unlock()
         }
+        if image == nil {
+            let ci = CIImage(cvPixelBuffer: pb)
+            if let cg = ctx.createCGImage(ci, from: ci.extent) {
+                image = cg
+                done.signal()
+            }
+        }
+    }
+
+    func newest() -> (CGImage, Date)? {
+        lock.lock()
+        let pb = latest
+        let at = latestAt
+        lock.unlock()
+        guard let buffer = pb else { return nil }
+        let ci = CIImage(cvPixelBuffer: buffer)
+        guard let cg = ctx.createCGImage(ci, from: ci.extent) else { return nil }
+        return (cg, at)
     }
 }
 
@@ -129,17 +164,14 @@ case "list":
     let devices = waitForDevices(seconds: wait)
     emit(["devices": devices.map(describe), "authorization": "\(AVCaptureDevice.authorizationStatus(for: .video).rawValue)"])
 
-case "snapshot":
+case "snapshot", "serve":
     let name = option("--name")?.lowercased()
-    let out = URL(fileURLWithPath: option("--out") ?? NSTemporaryDirectory() + "atv-capture.png")
     let skip = Int(option("--skip") ?? "") ?? 8
-    let matcher: (AVCaptureDevice) -> Bool = { d in
-        if let n = name { return d.localizedName.lowercased().contains(n) }
-        return isScreenSource(d)
-    }
-    let devices = waitForDevices(seconds: wait, matching: matcher)
-    guard let device = devices.first(where: matcher) else {
-        fail("No matching capture device. Seen: " + devices.map { $0.localizedName }.joined(separator: ", "))
+    let devices = waitForDevices(seconds: wait, matching: { pickDevice([$0], name: name) != nil })
+    guard let device = pickDevice(devices, name: name) else {
+        let seen = devices.map { "\($0.localizedName) [\($0.modelID)]" }.joined(separator: ", ")
+        fail("No Apple TV capture device found" + (seen.isEmpty ? "." : ". Seen: " + seen) +
+             " Check that QuickTime Player > File > New Movie Recording can show the Apple TV.")
     }
 
     if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
@@ -148,7 +180,7 @@ case "snapshot":
         _ = sem.wait(timeout: .now() + 60)
     }
     if AVCaptureDevice.authorizationStatus(for: .video) != .authorized {
-        fail("Camera access is not allowed for this app. Allow it in System Settings > Privacy & Security > Camera for the app that runs the server (for example Terminal).")
+        fail("Camera access is not allowed for this app. Allow it in System Settings > Privacy & Security > Camera for the app that runs the server (for example Terminal or Claude).")
     }
 
     let session = AVCaptureSession()
@@ -160,18 +192,53 @@ case "snapshot":
     output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
     output.alwaysDiscardsLateVideoFrames = true
     let grabber = FrameGrabber(skip: skip)
+    grabber.keepLatest = (command == "serve")
     let queue = DispatchQueue(label: "frames")
     output.setSampleBufferDelegate(grabber, queue: queue)
     guard session.canAddOutput(output) else { fail("Could not add a video output.") }
     session.addOutput(output)
     session.startRunning()
-    let result = grabber.done.wait(timeout: .now() + max(wait, 10))
-    session.stopRunning()
+    // The first connection can wait on an "Allow" prompt on the TV, so give it time.
+    let firstFrameWait = max(wait, Double(option("--first-frame-timeout") ?? "") ?? 45)
+    let result = grabber.done.wait(timeout: .now() + firstFrameWait)
     guard result == .success, let image = grabber.image else {
-        fail("No frame arrived from \(device.localizedName) in time.")
+        session.stopRunning()
+        fail("No picture arrived from \(device.localizedName). If the TV asks to allow this Mac, choose Allow and try again.")
     }
-    guard writePNG(image, to: out) else { fail("Could not write \(out.path).") }
-    emit(["path": out.path, "device": device.localizedName, "width": image.width, "height": image.height])
+
+    if command == "snapshot" {
+        session.stopRunning()
+        let out = URL(fileURLWithPath: option("--out") ?? NSTemporaryDirectory() + "atv-capture.png")
+        guard writePNG(image, to: out) else { fail("Could not write \(out.path).") }
+        emit(["path": out.path, "device": device.localizedName, "width": image.width, "height": image.height])
+    }
+
+    func say(_ obj: [String: Any]) {
+        let data = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8)
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data("\n".utf8))
+    }
+    say(["ready": true, "device": device.localizedName, "model": device.modelID, "width": image.width, "height": image.height])
+    while let line = readLine(strippingNewline: true) {
+        let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+        guard let cmd = parts.first else { continue }
+        if cmd == "quit" { break }
+        if cmd == "frame", parts.count == 2 {
+            guard let newest = grabber.newest() else { say(["error": "no frame yet"]); continue }
+            let (img, at) = newest
+            let url = URL(fileURLWithPath: parts[1])
+            if writePNG(img, to: url) {
+                say(["path": url.path, "width": img.width, "height": img.height,
+                     "age_ms": Int(Date().timeIntervalSince(at) * 1000), "running": session.isRunning])
+            } else {
+                say(["error": "could not write \(url.path)"])
+            }
+            continue
+        }
+        say(["error": "unknown command \(cmd)"])
+    }
+    session.stopRunning()
+    exit(0)
 
 default:
     fail("Unknown command \(command). Use list or snapshot.")

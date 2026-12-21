@@ -7,12 +7,15 @@ from a Mac on the same network.
   hold), touch swipes, typing into text fields, opening apps by name or deep link, switching user
   accounts, media keys, seek, power and volume. Uses [pyatv](https://github.com/postlund/pyatv)
   over the Companion and AirPlay protocols.
-- **Seeing, like Xcode and QuickTime:** screenshots in full 4K, a short series of frames, and MP4
-  screen recordings. Two routes:
-  - *Xcode route* (`devtools`, default): Apple's developer screen-capture service over a no-root
-    RemoteXPC tunnel, via [pymobiledevice3](https://github.com/doronz88/pymobiledevice3).
-  - *QuickTime route* (`quicktime`): the bundled `atv-capture` helper reads a frame the way
-    QuickTime's New Movie Recording does.
+- **Seeing, natively:** screenshots and a live look (a burst of frames) at the Apple TV screen, with
+  no screen scraping of other apps. Two routes, both talking to macOS or the Apple TV directly:
+  - *QuickTime route* (works with nothing set up): the Mac receives the Apple TV as a video device,
+    exactly like QuickTime Player's New Movie Recording. The bundled `atv-capture` helper keeps the
+    capture open, so frames come back in a fraction of a second. No Xcode, nothing on the TV.
+  - *Xcode route* (optional): the developer services Xcode's Device Hub uses (CoreDevice screen
+    capture, remote HID buttons, MP4 recording) over a no-root RemoteXPC tunnel, via
+    [pymobiledevice3](https://github.com/doronz88/pymobiledevice3). Xcode itself is not needed.
+    Used automatically for screenshots once you set it up.
 - **State:** now playing (title, app, position, artwork), foreground app, power, volume,
   keyboard focus and the text in it.
 
@@ -39,6 +42,8 @@ from a Mac on the same network.
 
 3. The first time the server looks for devices, macOS asks whether the app running it (for example
    Terminal) may find devices on your local network. Allow it.
+4. The first screenshot opens the Apple TV as a video device: macOS asks for **Camera** access for the
+   app running the server, and the TV may ask you to allow this Mac. Allow both.
 
 ## First-time pairing
 
@@ -48,16 +53,16 @@ Ask the agent to set things up; it walks through these with you. Each step shows
 |---|---|---|
 | Buttons, apps, typing, power | `pair_start` with `companion`, then `pair_finish` | nothing to open; the PIN appears |
 | Now playing, artwork, media keys | `pair_start` with `airplay`, then `pair_finish` | the PIN appears |
-| Screenshots and recording | `developer_pair_start`, then `developer_pair_finish` | open Settings > Remotes and Devices > Remote App and Devices first |
+| Optional Xcode route (Device Hub services) | `developer_pair_start`, then `developer_pair_finish` | open Settings > Remotes and Devices > Remote App and Devices first |
 
-Pairings are saved (`~/.pyatv.conf` and `~/.pymobiledevice3/`) and reused. The first screenshot
-also mounts Apple's Developer Disk Image on the Apple TV (downloaded once), just as Xcode does.
+Pairings are saved (`~/.pyatv.conf` and `~/.pymobiledevice3/`) and reused.
 
-If the Apple TV is already paired with this Mac in Xcode (Window > Devices and Simulators), you can
-skip developer pairing: start the server with `APPLETV_MCP_TUNNEL=native`.
+Screenshots need no pairing: they use the QuickTime route. If QuickTime Player > File > New Movie
+Recording can show your Apple TV (pick it in the menu next to the record button), the server can too.
 
-For the QuickTime route, check that QuickTime Player > File > New Movie Recording can show the
-Apple TV, then allow Camera access for the app running the server when macOS asks.
+The optional Xcode route mounts Apple's Developer Disk Image on the Apple TV the first time (downloaded
+once), just as Xcode does. If the Apple TV is already paired with this Mac in Xcode, you can skip
+developer pairing: start the server with `APPLETV_MCP_TUNNEL=native`.
 
 ## Tools
 
@@ -66,7 +71,8 @@ Apple TV, then allow Camera access for the app running the server when macOS ask
 | `discover` | Find Apple TVs and show which protocols are paired |
 | `pair_start`, `pair_finish` | Pair a protocol with the PIN shown on the TV |
 | `status` | Power, foreground app, now playing, volume, keyboard focus, available features |
-| `press` | One button, with `single`, `double` or `hold`, optionally repeated |
+| `press` | One button, with `single`, `double` or `hold`, optionally repeated (`route: xcode` sends it as Device Hub does) |
+| `hid_button` | Xcode route: any HID usage page and code |
 | `press_sequence` | Several buttons in order, e.g. `["down","down","select"]`, `"right:hold"` |
 | `swipe`, `touch_click` | Touch-surface gestures |
 | `type_text`, `read_text`, `clear_text` | Text fields (search, sign-in) |
@@ -75,10 +81,11 @@ Apple TV, then allow Camera access for the app running the server when macOS ask
 | `now_playing` | Metadata and optional artwork |
 | `playback` | play, pause, stop, next, previous, seek, skip, shuffle, repeat |
 | `power`, `volume` | Wake, sleep, volume |
-| `screenshot` | The screen as an image (scaled; `max_width: 0` for full 4K; `save_to` for the PNG) |
-| `watch_screen` | Several frames a set interval apart |
-| `record_screen` | MP4 recording saved on the Mac |
-| `developer_status`, `developer_pair_start`, `developer_pair_finish`, `mount_developer_image` | Screenshot setup |
+| `screenshot` | The screen as an image (scaled; `max_width: 0` for full size; `save_to` for the PNG) |
+| `watch_screen` | Live look: frames for a few seconds at a set rate |
+| `capture_status`, `stop_capture` | The QuickTime-route video device and capture state |
+| `record_screen` | Xcode route: MP4 recording saved on the Mac |
+| `developer_status`, `developer_pair_start`, `developer_pair_finish`, `mount_developer_image` | Xcode route setup |
 | `reconnect` | Drop and reopen connections |
 
 ## Settings
@@ -88,7 +95,10 @@ Apple TV, then allow Camera access for the app running the server when macOS ask
 | `APPLETV_MCP_DEVICE` | only device found | Name, identifier or IP of the Apple TV to use |
 | `APPLETV_MCP_HOSTS` | scan with Bonjour | Comma-separated IPs to scan when Bonjour is blocked |
 | `APPLETV_MCP_STORAGE` | `~/.pyatv.conf` | Where pyatv keeps pairing credentials |
-| `APPLETV_MCP_SCREENSHOT` | `auto` | `auto`, `devtools` or `quicktime` |
+| `APPLETV_MCP_SCREENSHOT` | `auto` | `auto` (Xcode route when set up, else QuickTime), `quicktime` or `xcode` |
+| `APPLETV_MCP_CONTROL` | `remote` | `remote` (Remote app protocol) or `xcode` (Device Hub HID) for `press` |
+| `APPLETV_MCP_CAPTURE_NAME` | first Apple TV | Part of the video device's name, when several are offered |
+| `APPLETV_MCP_CAPTURE_IDLE` | `120` | Seconds without a screenshot before the capture closes |
 | `APPLETV_MCP_TUNNEL` | `auto` | `userspace` (own pairing), `native` (Xcode pairing) or `auto` |
 | `APPLETV_MCP_DEV_UDID` | only pairing | Which developer pairing to use when there are several |
 | `APPLETV_MCP_AUTO_MOUNT` | `1` | Mount the Developer Disk Image automatically when needed |
@@ -105,6 +115,8 @@ appletv-mcp --version
 ## Limits
 
 - Protected video (most streaming apps) shows black in screenshots and recordings. The UI is fine.
+- The Xcode route's HID button codes for home and the d-pad follow the HID standard and still need a
+  check on a real Apple TV; the default Remote-app route is the tested one.
 - tvOS has no accessibility tree over these routes; the agent reads the screen from screenshots.
 - Volume only works when the Apple TV controls the volume (HDMI-CEC or AirPlay speakers).
 

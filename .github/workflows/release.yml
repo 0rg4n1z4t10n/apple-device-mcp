@@ -79,6 +79,10 @@ jobs:
           "$APP/appletv-mcp" selftest
           "$APP/atv-devtools" --selftest
           "$APP/atv-capture" list --wait 2
+          # No Apple TV on the runner: live capture must fail cleanly with guidance.
+          out="$("$APP/atv-capture" serve --wait 1 </dev/null || true)"
+          echo "$out"
+          echo "$out" | grep -q "No Apple TV capture device"
           APPLETV_MCP_EXE="$PWD/$APP/appletv-mcp" \
           APPLETV_MCP_DEVTOOLS_HELPER="$PWD/$APP/atv-devtools" \
             python -m pytest -v tests/test_stdio.py tests/test_devtools_helper.py

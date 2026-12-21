@@ -29,6 +29,7 @@ SELFTEST_MODULES = [
     "pymobiledevice3.services.dvt.instruments.dvt_provider",
     "pymobiledevice3.services.dvt.instruments.screenshot",
     "pymobiledevice3.services.mobile_image_mounter",
+    "pymobiledevice3.remote.core_device.hid_service",
 ]
 
 
@@ -64,6 +65,10 @@ async def serve() -> None:
                 result = await dt.screenshot()
             elif method == "record":
                 result = await dt.record(float(params["seconds"]), Path(params["path"]), params.get("codec", "hevc"))
+            elif method == "button":
+                result = await dt.button(int(params["usage_page"]), int(params["usage_code"]), float(params.get("hold", 0.05)))
+            elif method == "has_setup":
+                result = dt.has_setup()
             elif method == "mount":
                 result = await dt.mount_developer_image()
             elif method == "close":

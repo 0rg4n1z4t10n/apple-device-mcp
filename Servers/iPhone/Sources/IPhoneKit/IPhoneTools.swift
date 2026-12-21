@@ -65,7 +65,7 @@ public final class IPhoneTools: ToolProvider {
         let locator = WDALocator(devicectl: devicectl, device: config.defaultDevice, bundleId: config.wdaBundleId)
         let wda = config.backend == .coredevice ? nil : NativeDriver(locator: locator, explicitURL: config.wdaURL)
         let coreDevice = config.backend == .wda ? nil : CoreDeviceDriver(devicectl: devicectl, device: config.defaultDevice)
-        self.driver = SmartDriver(coreDevice: coreDevice, wda: wda)
+        self.driver = SmartDriver(coreDevice: coreDevice, wda: wda, devicectl: devicectl, device: config.defaultDevice)
     }
 
     /// The driver actually in use (resolving the automatic choice).
@@ -80,9 +80,10 @@ public final class IPhoneTools: ToolProvider {
     }
 
     public static let instructions = """
-    Controls the user's iPhone natively through Apple's XCTest UI automation (WebDriverAgent), over \
-    Xcode's device connection. Start with iphone_ui_tree (the on-screen elements with labels and tap \
-    coordinates) or iphone_screenshot. All x/y coordinates are pixels in the most recent screenshot, \
+    Controls the user's iPhone natively through Apple's developer services: Device Hub's CoreDevice \
+    input service, or XCTest UI automation (WebDriverAgent). Start with iphone_screenshot, \
+    iphone_read_screen (text on screen with tap coordinates) or iphone_ui_tree (labeled elements, \
+    when WebDriverAgent is available). All x/y coordinates are pixels in the most recent screenshot, \
     origin at the top-left. Prefer iphone_tap_element for buttons and labels, iphone_open_app and \
     iphone_close_app for apps, iphone_alert for system alerts, and iphone_home to get back to the Home \
     Screen. Action tools accept screenshot_after: true to return the new screen in the same call; use \

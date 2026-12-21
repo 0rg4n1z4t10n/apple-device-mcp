@@ -128,7 +128,25 @@ public final class NativeDriver: PhoneDriver {
         }
     }
 
-    public func capture() async throws -> Capture { try await with { try await $0.capture() } }
+    public func capture() async throws -> Capture {
+        let driver: PhoneDriver
+        do {
+            driver = try await resolve()
+        } catch {
+            // No way to control the phone, but the screen can still be seen over USB.
+            do {
+                return try await usbCapture()
+            } catch let usbError {
+                throw ToolError("\(error) Seeing the screen over USB didn't work either: \(usbError)")
+            }
+        }
+        do {
+            return try await driver.capture()
+        } catch {
+            if let c = try? await usbCapture() { return c }
+            throw error
+        }
+    }
     public func tap(at p: Point, count: Int) async throws { try await with { try await $0.tap(at: p, count: count) } }
     public func longPress(at p: Point, duration: Double) async throws { try await with { try await $0.longPress(at: p, duration: duration) } }
     public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
@@ -149,12 +167,23 @@ public final class SmartDriver: PhoneDriver {
     public var name: String { chosen?.name ?? "auto" }
     let coreDevice: CoreDeviceDriver?
     let wda: NativeDriver?
+    let devicectl: Devicectl
+    let deviceQuery: String?
     private(set) var chosen: PhoneDriver?
     private(set) var choiceNote: String?
 
-    public init(coreDevice: CoreDeviceDriver?, wda: NativeDriver?) {
+    public init(coreDevice: CoreDeviceDriver?, wda: NativeDriver?, devicectl: Devicectl, device: String?) {
         self.coreDevice = coreDevice
         self.wda = wda
+        self.devicectl = devicectl
+        self.deviceQuery = device
+    }
+
+    /// The phone's picture over USB (QuickTime's route), for when the control route can't show it.
+    func usbCapture() async throws -> Capture {
+        let d = try? devicectl.resolve(deviceQuery)
+        let image = try await USBScreenCapture.shared.frame(udid: d?.udid, name: d?.name ?? deviceQuery)
+        return USBScreenCapture.capture(from: image)
     }
 
     public func resolve() async throws -> PhoneDriver {
@@ -208,7 +237,25 @@ public final class SmartDriver: PhoneDriver {
         }
     }
 
-    public func capture() async throws -> Capture { try await with { try await $0.capture() } }
+    public func capture() async throws -> Capture {
+        let driver: PhoneDriver
+        do {
+            driver = try await resolve()
+        } catch {
+            // No way to control the phone, but the screen can still be seen over USB.
+            do {
+                return try await usbCapture()
+            } catch let usbError {
+                throw ToolError("\(error) Seeing the screen over USB didn't work either: \(usbError)")
+            }
+        }
+        do {
+            return try await driver.capture()
+        } catch {
+            if let c = try? await usbCapture() { return c }
+            throw error
+        }
+    }
     public func tap(at p: Point, count: Int) async throws { try await with { try await $0.tap(at: p, count: count) } }
     public func longPress(at p: Point, duration: Double) async throws { try await with { try await $0.longPress(at: p, duration: duration) } }
     public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {

@@ -90,8 +90,11 @@ public enum AVCOffer {
         let boolMsg = unsafeBitCast(msgSend, to: BoolMsg.self)
 
         let options = NSDictionary()
-        return try withExtendedLifetime(options) { () throws -> Data in
-            let classPtr = unsafeBitCast(cls, to: UnsafeMutableRawPointer.self)
+        // `cls as AnyObject` is the class object itself; a bit cast of the metatype would give
+        // Swift's wrapper metadata for an Objective-C class, which isn't a valid receiver.
+        let classObject: AnyObject = cls as AnyObject
+        return try withExtendedLifetime((options, classObject)) { () throws -> Data in
+            let classPtr = Unmanaged.passUnretained(classObject).toOpaque()
             guard let allocated = objMsg(classPtr, NSSelectorFromString("alloc")),
                   let negotiator = initMsg(allocated, NSSelectorFromString("initWithMode:options:error:"), 5,
                                            Unmanaged.passUnretained(options).toOpaque(), nil) else {

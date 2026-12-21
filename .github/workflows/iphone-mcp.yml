@@ -202,6 +202,7 @@ jobs:
         run: swift test
 
       - name: Probe CoreDevice
+        if: always()
         run: |
           swift build -c release
           BIN="$(swift build -c release --show-bin-path)/iphone-mcp"
@@ -209,6 +210,7 @@ jobs:
           "$BIN" doctor || true
 
       - name: devicectl commands the server uses
+        if: always()
         run: |
           xcrun devicectl device capture screenshot --help | head -20
           xcrun devicectl device pasteboard copy --help | head -20 || true

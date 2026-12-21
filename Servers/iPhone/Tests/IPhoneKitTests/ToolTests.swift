@@ -170,9 +170,17 @@ final class ToolTests: XCTestCase {
         XCTAssertEqual(phone.keys, [.return])
     }
 
+    /// Some CI machines can't run Apple's text recognition at all.
+    func skipIfNoOCR(_ r: ToolResult) throws {
+        if r.isError && text(r).contains("Text recognition failed") {
+            throw XCTSkip("Text recognition is unavailable on this machine: \(text(r))")
+        }
+    }
+
     func testReadScreenAndTapText() async throws {
         let (tools, phone) = makeTools()
         let r = await tools.call(name: "iphone_read_screen", arguments: [:])
+        try skipIfNoOCR(r)
         XCTAssertFalse(r.isError, text(r))
         XCTAssertTrue(text(r).contains("Settings"), text(r))
 
@@ -231,6 +239,7 @@ final class ToolTests: XCTestCase {
         let (tools, phone) = makeTools()
         phone.doneAfter = 2
         let r = await tools.call(name: "iphone_wait_for", arguments: ["text": "Done", "timeout": 10])
+        try skipIfNoOCR(r)
         XCTAssertFalse(r.isError, text(r))
         XCTAssertTrue(text(r).hasPrefix("Done waiting"), text(r))
         XCTAssertTrue(r.content.contains { if case .image = $0 { return true } else { return false } })

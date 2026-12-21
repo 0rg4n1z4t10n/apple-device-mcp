@@ -27,11 +27,16 @@ public enum TextRecognizer {
         request.recognitionLevel = fast ? .fast : .accurate
         request.usesLanguageCorrection = !fast
         if !languages.isEmpty { request.recognitionLanguages = languages }
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do {
-            try handler.perform([request])
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         } catch {
-            throw ToolError("Text recognition failed: \(error.localizedDescription)")
+            // Machines without a usable GPU or Neural Engine (some VMs) can still run it on the CPU.
+            useCPUOnly(request)
+            do {
+                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            } catch {
+                throw ToolError("Text recognition failed: \(error.localizedDescription)")
+            }
         }
         let observations = request.results ?? []
         let items = observations.compactMap { obs -> TextItem? in
@@ -43,6 +48,21 @@ public enum TextRecognizer {
                                      width: b.width * space.width, height: b.height * space.height))
         }
         return sortReadingOrder(items)
+    }
+
+    @available(macOS, deprecated: 14.0)
+    static func useCPUOnlyLegacy(_ request: VNRequest) { request.usesCPUOnly = true }
+
+    static func useCPUOnly(_ request: VNRequest) {
+        if let devices = try? request.supportedComputeStageDevices {
+            for (stage, list) in devices {
+                if let cpu = list.first(where: { if case .cpu = $0 { return true } else { return false } }) {
+                    request.setComputeDevice(cpu, for: stage)
+                }
+            }
+        } else {
+            useCPUOnlyLegacy(request)
+        }
     }
 
     /// Top to bottom, then left to right within a line.

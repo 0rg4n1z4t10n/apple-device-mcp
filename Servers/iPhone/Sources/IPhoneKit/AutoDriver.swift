@@ -128,25 +128,7 @@ public final class NativeDriver: PhoneDriver {
         }
     }
 
-    public func capture() async throws -> Capture {
-        let driver: PhoneDriver
-        do {
-            driver = try await resolve()
-        } catch {
-            // No way to control the phone, but the screen can still be seen over USB.
-            do {
-                return try await usbCapture()
-            } catch let usbError {
-                throw ToolError("\(error) Seeing the screen over USB didn't work either: \(usbError)")
-            }
-        }
-        do {
-            return try await driver.capture()
-        } catch {
-            if let c = try? await usbCapture() { return c }
-            throw error
-        }
-    }
+    public func capture() async throws -> Capture { try await with { try await $0.capture() } }
     public func tap(at p: Point, count: Int) async throws { try await with { try await $0.tap(at: p, count: count) } }
     public func longPress(at p: Point, duration: Double) async throws { try await with { try await $0.longPress(at: p, duration: duration) } }
     public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {

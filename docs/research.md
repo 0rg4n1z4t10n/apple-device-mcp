@@ -34,3 +34,17 @@ Release secrets: Developer ID Application + Installer .p12 (base64) and password
 - Developer-tunnel screenshots on tvOS 27.
 - Whether Apple TV HDMI carries HDCP on menus.
 - iPhone Mirroring availability in the user's region (not offered in the EU).
+
+## Update: native routes (21 December 2026)
+
+Computer-use routes (driving the iPhone Mirroring window) are out. Private Apple APIs and device-level events are fine.
+
+| Job | Native primary | Fallback |
+| --- | --- | --- |
+| iPhone control | CoreDevice remote input, the path Xcode 27's Device Hub uses (`remote.hid.*`, `remote.universalhid`). iOS 27, Developer Mode, Xcode 27 developer disk image; nothing installed on the phone. References: pymobiledevice3 `developer core-device hid` (GPL), [ipb](https://github.com/ipbtools/ipb) (MIT) | WebDriverAgent for iOS 26 and earlier |
+| iPhone picture | CoreDevice `viewdevicescreen` live HEVC stream, decoded with VideoToolbox; stills with `xcrun devicectl device capture screenshot` (Xcode 27) | CoreMediaIO USB capture |
+| Apple TV control | Companion and MRP (the Remote app's protocol) through pyatv | CoreDevice remote input on tvOS 27, untested on real hardware |
+| Apple TV picture | CoreMediaIO wireless capture (QuickTime's path) | `devicectl` or developer-services screenshots |
+
+- Xcode's MCP (`xcrun mcpbridge`, headless `xcrun mcp-server` in Xcode 27) builds, runs and debugs on devices, but its screen and input tools work only with simulators.
+- iPhone Mirroring and Apple's own Apple TV remote stack on the Mac (TVRemoteCore, rapportd) need Apple-only entitlements, confirmed by reading their signatures on GitHub's runners with `.github/workflows/research-inspect.yml`.

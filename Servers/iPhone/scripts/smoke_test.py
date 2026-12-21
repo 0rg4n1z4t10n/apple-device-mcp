@@ -23,6 +23,11 @@ requests = [
     {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "iphone_screenshot", "arguments": {}}},
     {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "iphone_tap", "arguments": {"x": "oops"}}},
     {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "iphone_read_screen", "arguments": {}}},
+    # On a CI machine iPhone Mirroring shows a sign-in screen with a Connect button. Tapping it
+    # and reading the screen again shows whether synthetic clicks reach the window.
+    {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "iphone_tap_text", "arguments": {"text": "Connect"}}},
+    {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "iphone_wait", "arguments": {"seconds": 3}}},
+    {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "iphone_read_screen", "arguments": {}}},
 ]
 stdin = "".join(json.dumps(r) + "\n" for r in requests)
 proc = subprocess.run([binary, "--backend", "mirroring"], input=stdin, capture_output=True, text=True, timeout=180)
@@ -33,7 +38,7 @@ responses = {}
 for line in proc.stdout.splitlines():
     msg = json.loads(line)  # every stdout line must be JSON
     responses[msg["id"]] = msg
-assert set(responses) == {1, 2, 3, 4, 5, 6}, f"missing responses: {sorted(responses)}"
+assert set(responses) == set(range(1, 10)), f"missing responses: {sorted(responses)}"
 
 init = responses[1]["result"]
 assert init["protocolVersion"] == "2025-06-18", init
@@ -68,4 +73,7 @@ ocr = responses[6]["result"]
 print("read_screen:", ocr["content"][-1]["text"][:3000])
 if not shot["isError"]:
     assert not ocr["isError"], ocr
+for i in (7, 9):
+    r = responses[i]["result"]
+    print(f"[{i}]", "error:" if r["isError"] else "ok:", r["content"][-1]["text"][:2000])
 print("smoke test passed")

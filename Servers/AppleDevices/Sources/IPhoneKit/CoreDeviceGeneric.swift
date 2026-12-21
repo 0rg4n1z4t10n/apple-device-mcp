@@ -20,7 +20,8 @@ public enum XPCJSON {
         case .string(let s): return s
         case .array(let a): return a.map { any(from: $0) } as [Any]
         case .object(let o):
-            if o.count == 1, let (k, val) = o.first, k.hasPrefix("$") {
+            if o.count == 1, let first = o.first, first.key.hasPrefix("$") {
+                let k = first.key, val = first.value
                 switch k {
                 case "$uint64": if let i = val.intValue, i >= 0 { return UInt64(i) }
                 case "$int64": if let i = val.intValue { return Int64(i) }
@@ -41,8 +42,30 @@ public enum XPCJSON {
 
     public static func xpc(from v: JSONValue) -> xpc_object_t { XPCBuild.object(any(from: v)) }
 
+    /// XPC type objects, read from sample values (the XPC_TYPE_* C macros aren't all visible to Swift).
+    enum Types {
+        static let dictionary = xpc_get_type(xpc_dictionary_create_empty())
+        static let array = xpc_get_type(xpc_array_create_empty())
+        static let string = xpc_get_type(xpc_string_create(""))
+        static let bool = xpc_get_type(xpc_bool_create(true))
+        static let int64 = xpc_get_type(xpc_int64_create(0))
+        static let uint64 = xpc_get_type(xpc_uint64_create(0))
+        static let double = xpc_get_type(xpc_double_create(0))
+        static let null = xpc_get_type(xpc_null_create())
+        static let data = xpc_get_type(xpc_data_create(nil, 0))
+        static let date = xpc_get_type(xpc_date_create(0))
+        static let uuid: xpc_type_t = {
+            var bytes = [UInt8](repeating: 0, count: 16)
+            return xpc_get_type(xpc_uuid_create(&bytes))
+        }()
+    }
+
     public static func json(from o: xpc_object_t) -> JSONValue {
         let t = xpc_get_type(o)
+        let XPC_TYPE_DICTIONARY = Types.dictionary, XPC_TYPE_ARRAY = Types.array, XPC_TYPE_STRING = Types.string
+        let XPC_TYPE_BOOL = Types.bool, XPC_TYPE_INT64 = Types.int64, XPC_TYPE_UINT64 = Types.uint64
+        let XPC_TYPE_DOUBLE = Types.double, XPC_TYPE_NULL = Types.null, XPC_TYPE_DATA = Types.data
+        let XPC_TYPE_UUID = Types.uuid, XPC_TYPE_DATE = Types.date
         if t == XPC_TYPE_DICTIONARY {
             var out: [String: JSONValue] = [:]
             xpc_dictionary_apply(o) { key, value in
@@ -82,12 +105,10 @@ public enum XPCJSON {
             let date = Date(timeIntervalSince1970: Double(ns) / 1_000_000_000)
             return ["$date": .string(ISO8601DateFormatter().string(from: date))]
         }
-        if t == XPC_TYPE_FD { return ["$fd": true] }
-        if t == XPC_TYPE_ERROR {
-            let d = xpc_dictionary_get_string(o, "XPCErrorDescription").map { String(cString: $0) } ?? "XPC error"
-            return ["$error": .string(d)]
+        if let d = xpc_dictionary_get_string(o, "XPCErrorDescription") {
+            return ["$error": .string(String(cString: d))]
         }
-        return ["$unsupported": .string(String(cString: xpc_copy_description(o)))]
+        return ["$other": .string(String(cString: xpc_copy_description(o)))]
     }
 }
 

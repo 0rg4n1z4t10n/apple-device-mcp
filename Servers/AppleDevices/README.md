@@ -1,135 +1,124 @@
-# iphone-mcp
+# apple-device-mcp
 
-An MCP server that lets an AI agent see and control your iPhone natively from your Mac:
-screenshots, taps, swipes, typing, hardware buttons, opening and quitting apps, and (with
-WebDriverAgent) the on-screen element tree and system alerts.
+One MCP server that lets an AI agent see and control every Apple device paired with your Mac:
+iPhone, iPad, Apple TV, Apple Watch, Vision Pro, HomeView, and an iPhone's CarPlay screen. It pairs
+with many devices at once; every tool takes `device` (a name or identifier from `list_devices`), and
+with one device it can be left out.
 
-It talks to the phone the way Xcode does, through Apple's developer services, and never drives a
-Mac window. It picks a route per phone on first use (`--backend auto`, the default):
+It talks to devices the way Xcode does, through Apple's developer services, and never drives a
+Mac window. Each call goes to the best route for that device's platform and falls back to the next:
 
-| Route | How it works | Needs |
-|---|---|---|
-| **CoreDevice** (`coredevice`), iOS 27 | The same developer services Xcode 27's Device Hub uses: touch, button and keyboard events go to the phone's own HID daemon over CoreDevice's connection; screenshots come from `devicectl device capture screenshot`; apps launch through `devicectl`. Nothing is installed on the phone. iOS only accepts touches and typing while the Mac holds a Device Hub picture stream, so the server opens one with the first touch and closes it after 2 minutes without input; while it's open the phone shows that the Mac is controlling it and blocks its camera and microphone apps. | Xcode 27 on the Mac; on the phone, iOS 27, Developer Mode and the Xcode 27 Developer Disk Image (Xcode mounts it when the phone connects); phone unlocked |
-| **WebDriverAgent** (`wda`) | Apple's XCTest UI automation, through a small runner app on the phone ([WebDriverAgent](https://github.com/appium/WebDriverAgent), BSD-3-Clause). Adds the element tree with labels, tap by label and alerts. | Developer Mode, Settings > Developer > Enable UI Automation, and the runner signed with your team |
+| Route | What it gives | Devices | Needs |
+|---|---|---|---|
+| **Device Hub / CoreDevice** (Xcode 27) | Touch, buttons, keyboard, Siri Remote; screenshots; apps, links, clipboard; and every other CoreDevice action and feature through the generic tools | Any device Xcode pairs with: iPhone, iPad, Apple TV, Apple Watch, Vision Pro, HomeView | Xcode 27 on the Mac; on the device, OS 27, Developer Mode and Xcode 27's disk image |
+| **WebDriverAgent** (XCTest runner app) | Element tree with labels, tap by label, alerts; touches on iOS 26 and earlier | iPhone, iPad; Apple TV for the element tree | The runner signed with your team (attached to each release) |
+| **QuickTime-style capture** (CoreMediaIO) | Live picture with no Developer Mode | Any screen macOS offers, as QuickTime's New Movie Recording does: iPhone and iPad on USB, Apple TV on the network | Camera permission for the app running the server |
+| **Remote protocol** (the Remote app's, through pyatv) | Siri Remote buttons, text entry, apps, playback, power, volume, accounts | Apple TV (also HomePod and other AirPlay devices pyatv supports) | Pairing with `appletv_pair_start` and a PIN |
 
-With both available, touches go through CoreDevice and the element tree and alerts come from
-WebDriverAgent. Without WebDriverAgent, `iphone_read_screen` and `iphone_tap_text` read the screen
-with on-device OCR instead.
-
-iOS 26 and earlier mostly refuse CoreDevice remote control (some iOS 26 phones accept it with
-Xcode 27's disk image, so the server tries), and those phones use WebDriverAgent for input.
-For the picture, any iPhone on a USB cable can also be seen the way QuickTime's movie recording
-does (CoreMediaIO screen capture, iOS 8 and later, no Developer Mode); the server uses it when the
-other routes can't show the screen. macOS asks for Camera permission for the app that runs the
-server the first time.
+The Remote protocol, the Apple TV's own developer tunnel and its wireless capture come from the
+Apple TV helper, a self-contained program inside the package, offered as `appletv_*` tools.
 
 ## Install
 
-1. Download `iphone-mcp-VERSION.pkg` from the latest
+1. Download `apple-device-mcp-VERSION.pkg` from the latest
    [release](https://github.com/0rg4n1z4t10n/apple-device-mcp/releases) and open it. It installs
-   `/usr/local/bin/iphone-mcp`. The package is unsigned; sign it with your own Developer ID if you
-   prefer (`productsign --sign "Developer ID Installer: …" in.pkg out.pkg`), or right-click > Open.
-2. Prepare the iPhone (once): connect it by USB, tap Trust, turn on **Settings > Privacy & Security >
-   Developer Mode**, and open Xcode 27 once so it pairs and mounts the Developer Disk Image
-   (Xcode's Device Hub should show the phone). That is all the CoreDevice route needs.
-3. Optional, for the element tree and alerts, or for iOS 26 and earlier: install WebDriverAgent.
-   Turn on **Settings > Developer > Enable UI Automation**, then sign and install the runner from
-   the same release:
+   `/usr/local/bin/apple-device-mcp` and the Apple TV helper in `/usr/local/lib/apple-device-mcp`.
+   The package is unsigned; sign it with your Developer ID if you prefer
+   (`productsign --sign "Developer ID Installer: …" in.pkg out.pkg`), or right-click > Open.
+2. Add it to Claude Code (and remove the older separate servers if you had them):
 
    ```sh
-   ./resign-wda.sh WebDriverAgentRunner-unsigned.zip "Apple Development: Your Name (TEAMID)" path/to/profile.mobileprovision
+   claude mcp add apple-devices -- /usr/local/bin/apple-device-mcp
+   claude mcp remove iphone; claude mcp remove appletv
+   ```
+
+3. Prepare each device once:
+   - **iPhone, iPad:** connect by USB, tap Trust, turn on Settings > Privacy & Security > Developer
+     Mode, and open Xcode 27 once so it pairs and mounts the disk image.
+   - **Apple TV, Apple Watch, Vision Pro, HomeView:** pair in Xcode 27 (Window > Devices and
+     Simulators, or Device Hub) and turn on Developer Mode, or use `pair_device`. An Apple TV can also
+     be paired without Xcode with `appletv_developer_pair_start` / `appletv_developer_pair_finish`,
+     and for the Remote protocol with `appletv_pair_start` / `appletv_pair_finish`.
+   - `developer_disk_image` with `mount: true` mounts Xcode's disk image when a device rebooted.
+4. Optional WebDriverAgent (element tree and alerts; touches on iOS 26 and earlier): turn on
+   Settings > Developer > Enable UI Automation, then sign and install the runner from the release:
+
+   ```sh
+   ./resign-wda.sh WebDriverAgentRunner-unsigned.zip "Apple Development: Your Name (TEAMID)" profile.mobileprovision
    xcrun devicectl device install app --device "Your iPhone" WebDriverAgentRunner-Runner.app
    ```
 
-   A wildcard development provisioning profile that includes the phone works. For a profile with
-   an explicit app id, pass that bundle id as a fourth argument and set `IPHONE_MCP_WDA_BUNDLE_ID`.
-   The server starts the runner itself when it needs it.
-4. Add the server to Claude Code:
-
-   ```sh
-   claude mcp add iphone -- /usr/local/bin/iphone-mcp
-   ```
-
-   For Claude Desktop, add to `claude_desktop_config.json`:
-
-   ```json
-   { "mcpServers": { "iphone": { "command": "/usr/local/bin/iphone-mcp" } } }
-   ```
-
-5. Check everything with `iphone-mcp doctor`. `iphone-mcp self-check` (or the `iphone_self_check`
-   tool) tries every route with the phone on the cable, including whether USB capture and the
-   iOS 27 developer connection work at the same time over one cable. It sends no touches.
+   The Apple TV runner is `WebDriverAgentRunner-tvOS-unsigned.zip`, signed the same way.
+5. Check with `apple-device-mcp doctor` (lists devices and routes). `apple-device-mcp self-check
+   --device "Your iPhone"` tries every iPhone route, including USB capture and the developer
+   connection together over one cable.
 
 ## Tools
 
-| Tool | What it does |
-|---|---|
-| `iphone_status` | Which route is in use, the device, and why the other route isn't |
-| `iphone_screenshot` | Screenshot of the phone. Coordinates for other tools are pixels in the latest screenshot |
-| `iphone_ui_tree` | On-screen elements (buttons, cells, fields, text) with labels, ids, values and tap coordinates (WebDriverAgent) |
-| `iphone_tap_element` | Taps the element with a given label, accessibility id or value (WebDriverAgent) |
-| `iphone_tap`, `iphone_double_tap`, `iphone_long_press` | Touch at x, y |
-| `iphone_swipe`, `iphone_scroll` | Drag gestures; `scroll down` shows content further down |
-| `iphone_type_text`, `iphone_press_key` | Typing into the focused field |
-| `iphone_read_screen`, `iphone_tap_text` | On-device OCR of the screenshot, for content without accessibility labels |
-| `iphone_wait_for` | Waits for text to appear or disappear, or for the screen to change or settle |
-| `iphone_alert` | Reads, accepts or dismisses system alerts, by button name (WebDriverAgent) |
-| `iphone_home`, `iphone_app_switcher`, `iphone_spotlight`, `iphone_control_center` | System navigation |
-| `iphone_press_button`, `iphone_lock` | Home and volume buttons; lock and wake (on CoreDevice the side button toggles) |
-| `iphone_open_app`, `iphone_close_app`, `iphone_active_app` | Apps by name or bundle id; which app is in front |
-| `iphone_open_url` | Opens a web link or an app's deep link on the phone (Xcode 27) |
-| `iphone_clipboard` | Reads or sets the phone's clipboard text (Xcode 27) |
-| `iphone_list_apps`, `iphone_list_devices` | Installed apps and paired devices (Xcode's devicectl) |
-| `iphone_setup` | Reports which routes the phone offers, and on request pairs it, mounts Xcode's disk image, shows the Developer Mode switch, or turns AssistiveTouch on or off over USB (experimental) |
-| `iphone_self_check` | Tries every route, including USB capture and the developer connection together |
-| `iphone_wait` | Pause |
+| Tool | Devices | What it does |
+|---|---|---|
+| `list_devices` | all | Paired devices with platform, OS, connection and feature count; QuickTime capture screens |
+| `device_details` | all | devicectl's report (details, lockState, displays, ddiServices, apps, processes, files, ...) and the CoreDevice features the device offers |
+| `screenshot` | all | Device Hub capture, else QuickTime-style capture, else the Apple TV helper. Touch coordinates are pixels in the latest screenshot |
+| `read_screen`, `wait_for` | all | On-device OCR of the screen; wait for text or a change |
+| `tap`, `double_tap`, `long_press`, `swipe`, `scroll`, `tap_text`, `press_key`, `app_switcher`, `spotlight`, `control_center`, `lock` | iPhone, iPad, HomeView | Touch and navigation |
+| `ui_tree`, `tap_element`, `alert` | iPhone, iPad (tree and alerts on Apple TV too) | XCTest elements (WebDriverAgent) |
+| `type_text` | all with a keyboard | Device Hub keyboard; Remote protocol on Apple TV |
+| `press_button`, `home` | all | Hardware buttons; Siri Remote buttons on Apple TV |
+| `remote` | Apple TV | Siri Remote sequences: Device Hub HID on tvOS 27, Remote protocol otherwise |
+| `hid_button` | all | Any HID usage page and code through Device Hub |
+| `open_app`, `close_app`, `list_apps`, `active_app`, `open_url`, `clipboard` | all | Apps, links, clipboard through devicectl (Remote protocol for Apple TV apps) |
+| `carplay` | iPhone in a car | CarPlay display: list displays, screenshot, open links on it |
+| `quicktime_capture` | any screen | List capture screens, snapshot one, stop |
+| `devicectl`, `devicectl_help` | all | Any devicectl command (processes, install, files, orientation, simulate location, appearance, profiles, sysdiagnose, rename, ...) |
+| `coredevice_action`, `coredevice_feature` | all | Any CoreDevice action, or any feature service on the device, as JSON mapped to XPC: everything Device Hub reaches |
+| `developer_disk_image`, `pair_device`, `phone_setup`, `self_check`, `control_status` | all / iPhone | Setup and diagnosis |
+| `appletv_*` | Apple TV | The helper: discover, pair, press, swipe, type, apps, playback, power, volume, now playing, screenshots, live picture, recording, developer pairing, Developer Mode, remote automation probe |
 
-Every tool that changes the screen accepts `screenshot_after: true` to return the new screen in
-the same call.
+Tools that change the screen accept `screenshot_after: true`.
 
-## Options
+## State and options
+
+The server and the Apple TV helper keep their state (Remote protocol pairings, the helper's
+developer pairing records) in `~/Library/Application Support/apple-device-mcp`, never in
+`~/.pyatv.conf` or `~/.pymobiledevice3`. Set `APPLE_DEVICE_MCP_DATA` to move it.
 
 | Flag | Environment variable | Default |
 |---|---|---|
-| `--backend auto\|coredevice\|wda` | `IPHONE_MCP_BACKEND` | `auto` |
-| `--device NAME_OR_ID` | `IPHONE_MCP_DEVICE` | the only paired iPhone |
-| `--wda-url URL` | `IPHONE_MCP_WDA_URL` | found through Xcode's device tunnel (also tries 127.0.0.1:8100) |
-| | `IPHONE_MCP_WDA_BUNDLE_ID` | any `*WebDriverAgentRunner*.xctrunner` on the phone |
-| `--scale N` | `IPHONE_MCP_SCALE` | `2` screenshot pixels per point |
-| | `IPHONE_MCP_MAX_DIMENSION` | `1568` (0 = no limit) |
+| `--device NAME_OR_ID` | `APPLE_DEVICE_MCP_DEVICE` | the only paired device |
+| `--backend auto\|coredevice\|wda` | `APPLE_DEVICE_MCP_BACKEND` | `auto` (iPhone/iPad touch route) |
+| `--wda-url URL` | `APPLE_DEVICE_MCP_WDA_URL` | found through Xcode's device tunnel |
+| | `APPLE_DEVICE_MCP_WDA_BUNDLE_ID` | any `*WebDriverAgentRunner*.xctrunner` |
+| `--scale N` | `APPLE_DEVICE_MCP_SCALE` | `2` screenshot pixels per point |
+| `--no-appletv-helper` | `APPLE_DEVICE_MCP_APPLETV_HELPER=off` | helper on |
+| | `APPLETV_MCP_*` | the helper's own settings (see Servers/AppleTV/README.md) |
 
-## Limits
+## Limits and untested parts
 
-- UI control needs the phone unlocked; `iphone_lock` can wake it, but a passcode has to be
-  entered on the phone.
-- On CoreDevice, typing uses a US keyboard layout; other characters go through the phone's
-  clipboard and Command-V. The frontmost app isn't reported.
-- The CoreDevice input service and picture stream are private Apple API from Xcode 27 and may
-  change with Xcode updates. `iphone-mcp doctor` shows whether it works on your Mac and phone.
-- Experimental, to be proven on a real phone: `iphone_setup` reads Developer Mode and changes
-  AssistiveTouch through macOS's MobileDevice framework (no Developer Mode needed), and checks
-  whether the phone offers testmanagerd's remote automation service, a possible input route for
-  iOS 17 to 26 with nothing installed. Input through that service isn't built yet.
-- While the picture stream is open, iOS blocks apps that use the camera or microphone, and a
-  phone call or FaceTime ends it. Ending remote control on the phone unpairs the Mac.
-- Pinch and rotate gestures aren't exposed yet. Apps with DRM content capture black.
+Nothing here has run on real hardware yet; CI covers the build, the MCP layer, an iOS Simulator
+end to end through WebDriverAgent, the Apple TV helper against pyatv's fake Apple TV, and that
+CoreDevice loads on a macOS 27 / Xcode 27 runner.
+
+- Device Hub on Apple TV, Apple Watch, Vision Pro and HomeView: which features each OS offers is
+  read from the device (`device_details`); the Siri Remote HID codes, Watch buttons, CarPlay
+  display options and HomeView's platform name are unverified.
+- iPhone touches on iOS 27 need the Device Hub picture stream held open; the phone shows that the
+  Mac is controlling it and blocks camera and microphone apps meanwhile.
+- iOS 26 and earlier mostly refuse Device Hub input; WebDriverAgent covers them.
+- The CoreDevice services are private Apple API from Xcode 27 and may change with Xcode updates.
 
 ## Development
 
 ```sh
-cd Servers/iPhone
+cd Servers/AppleDevices
 swift test
-scripts/build-pkg.sh 0.0.1 /tmp/dist
-python3 scripts/smoke_test.py .build/release/iphone-mcp
-python3 scripts/e2e_simulator.py .build/release/iphone-mcp http://127.0.0.1:8100   # WebDriverAgent running in a simulator
+scripts/build-pkg.sh 0.0.1 /tmp/dist path/to/appletv-mcp-0.0.1-macos-arm64.tar.gz
+python3 scripts/smoke_test.py .build/release/apple-device-mcp
 ```
 
-CI (`.github/workflows/iphone-mcp.yml`) runs the tests, builds the universal PKG and the unsigned
-WebDriverAgent runner, installs the PKG, drives an iOS Simulator end to end through the server and
-WebDriverAgent, and on a macOS 27 / Xcode 27 runner checks that the CoreDevice plumbing loads and
-that CoreDeviceService answers and AVConference makes a screen-sharing offer
-(`iphone-mcp probe-coredevice`). Releases call the same workflow.
+CI: `.github/workflows/apple-device-mcp.yml` (calls `appletv-mcp.yml` for the helper, whose Python
+tooling runs through uv). Releases run it when VERSION changes on main.
 
-The CoreDevice wire format, the picture-stream start sequence (AVConference offer, mode 5) and the
-tunnel keep-alive come from [ipb](https://github.com/ipbtools/ipb) (MIT); the touch-needs-a-stream
-finding and message shapes are documented by pymobiledevice3. The implementation here is independent.
+The CoreDevice wire format, the picture-stream start sequence and the tunnel keep-alive come from
+[ipb](https://github.com/ipbtools/ipb) (MIT); message shapes are documented by pymobiledevice3.
+The implementation here is independent.

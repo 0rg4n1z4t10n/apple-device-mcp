@@ -1,4 +1,9 @@
-# Apple TV MCP server
+# Apple TV helper
+
+This is the Apple TV part of [apple-device-mcp](../AppleDevices/README.md): the package installs it
+in `/usr/local/lib/apple-device-mcp/appletv`, and the one server offers its tools as `appletv_*`
+(and falls back to it for Apple TV screenshots, buttons, typing and apps). It can still run on its
+own as an MCP server, as described below; releases no longer ship its separate package.
 
 Lets an AI agent (Claude Code, Claude Desktop, any MCP client) control and see an Apple TV
 from a Mac on the same network.
@@ -57,7 +62,9 @@ Ask the agent to set things up; it walks through these with you. Each step shows
 | Now playing, artwork, media keys | `pair_start` with `airplay`, then `pair_finish` | the PIN appears |
 | Device Hub route (tvOS 27 main route) | `developer_pair_start`, then `developer_pair_finish`; then `developer_mode` and `developer_probe` | open Settings > Remotes and Devices > Remote App and Devices first |
 
-Pairings are saved (`~/.pyatv.conf` and `~/.pymobiledevice3/`) and reused.
+Pairings are saved in the server's own folder, `~/Library/Application Support/apple-device-mcp/appletv`
+(`pyatv.conf` and `pymobiledevice3/`), never in `~/.pyatv.conf` or `~/.pymobiledevice3`, and reused.
+`APPLE_DEVICE_MCP_DATA` moves the folder.
 
 Screenshots need no pairing: they use the QuickTime route. If QuickTime Player > File > New Movie
 Recording can show your Apple TV (pick it in the menu next to the record button), the server can too.
@@ -105,7 +112,7 @@ offers and which answer, mounting the Developer Disk Image first if needed. `dev
 |---|---|---|
 | `APPLETV_MCP_DEVICE` | only device found | Name, identifier or IP of the Apple TV to use |
 | `APPLETV_MCP_HOSTS` | scan with Bonjour | Comma-separated IPs to scan when Bonjour is blocked |
-| `APPLETV_MCP_STORAGE` | `~/.pyatv.conf` | Where pyatv keeps pairing credentials |
+| `APPLETV_MCP_STORAGE` | `~/Library/Application Support/apple-device-mcp/appletv/pyatv.conf` | Where pyatv keeps pairing credentials |
 | `APPLETV_MCP_SCREENSHOT` | `auto` | `auto` (Xcode route when set up, else QuickTime), `quicktime` or `xcode` |
 | `APPLETV_MCP_CONTROL` | `auto` | `auto` (Device Hub HID on tvOS 27 when set up, else the Remote app protocol), `remote` or `xcode` |
 | `APPLETV_MCP_CAPTURE_NAME` | first Apple TV | Part of the video device's name, when several are offered |
@@ -138,8 +145,7 @@ appletv-mcp --version
 
 ```sh
 cd Servers/AppleTV
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[test]"
-pytest
+uv venv && uv pip install -e ".[test]"
+uv run --no-sync pytest
 packaging/build_pkg.sh   # macOS: builds the .pkg into build/out
 ```

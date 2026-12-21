@@ -218,7 +218,7 @@ public final class FleetTools: ToolProvider {
                     throw ToolError("usage_page and usage_code are required whole numbers.")
                 }
                 try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: UInt64(page), usageCode: UInt64(code), hold: try args.double("hold") ?? 0.08)
-                return .text(String(format: "Pressed 0x%02X/0x%02X on %@.", page, code, d.name))
+                return .text("Pressed 0x\(String(page, radix: 16, uppercase: true))/0x\(String(code, radix: 16, uppercase: true)) on \(d.name).")
             case "quicktime_capture": return try await quickTime(args)
             case "developer_disk_image":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
@@ -428,7 +428,8 @@ public final class FleetTools: ToolProvider {
                                               "text": .array(items.map(\.json))]
                 if waitFor, let hit { o["found"] = .bool(hit) }
                 var content: [ToolContent] = [.text(JSONValue.object(o).jsonString())]
-                if waitFor || (try args.bool("include_screenshot") ?? false) {
+                let includeShot = try args.bool("include_screenshot") ?? false
+                if waitFor || includeShot {
                     content.insert(.image(data: try ImageCodec.encode(resized(image, maxDimension: 1568), format: .jpeg), mimeType: "image/jpeg"), at: 0)
                 }
                 return ToolResult(content: content)

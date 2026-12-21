@@ -135,19 +135,6 @@ final class KeyTests: XCTestCase {
         XCTAssertEqual(TypingPlan.plan("a\tb\n"), [.text("a"), .key(.tab), .text("b"), .key(.return)])
     }
 
-    func testANSI() {
-        XCTAssertTrue(ANSIKeyMap.lookup("a")! == (0, false))
-        XCTAssertTrue(ANSIKeyMap.lookup("A")! == (0, true))
-        XCTAssertTrue(ANSIKeyMap.lookup("@")! == (19, true))
-        XCTAssertNil(ANSIKeyMap.lookup("é"))
-    }
-
-    func testLiveLayoutCoversASCII() {
-        let map = KeyboardLayout.currentMap()
-        for c in "abcxyz0123456789 ABC.,-" {
-            XCTAssertNotNil(map[c], "no key for \(c)")
-        }
-    }
 }
 
 final class WDARequestTests: XCTestCase {
@@ -191,15 +178,14 @@ final class TextMatchTests: XCTestCase {
 final class ConfigTests: XCTestCase {
     func testEnvironment() {
         let c = ServerConfig.fromEnvironment([
-            "IPHONE_MCP_BACKEND": "WDA", "IPHONE_MCP_WDA_URL": "http://10.0.0.2:8100",
-            "IPHONE_MCP_SCALE": "1", "IPHONE_MCP_DRAG_MODE": "mouse", "IPHONE_MCP_INVERT_SCROLL": "yes",
+            "IPHONE_MCP_WDA_URL": "http://10.0.0.2:8100", "IPHONE_MCP_SCALE": "1",
+            "IPHONE_MCP_DEVICE": "Test iPhone", "IPHONE_MCP_WDA_BUNDLE_ID": "com.example.WebDriverAgentRunner.xctrunner",
         ])
-        XCTAssertEqual(c.backend, .wda)
         XCTAssertEqual(c.wdaURL?.absoluteString, "http://10.0.0.2:8100/")
         XCTAssertEqual(c.defaultScale, 1)
-        XCTAssertEqual(c.dragMode, .mouse)
-        XCTAssertTrue(c.invertScroll)
-        XCTAssertEqual(ServerConfig.fromEnvironment([:]).backend, .auto)
+        XCTAssertEqual(c.defaultDevice, "Test iPhone")
+        XCTAssertEqual(c.wdaBundleId, "com.example.WebDriverAgentRunner.xctrunner")
+        XCTAssertNil(ServerConfig.fromEnvironment([:]).wdaURL)
         XCTAssertNil(ServerConfig.parseURL("localhost:8100"))
     }
 
@@ -213,5 +199,60 @@ final class ConfigTests: XCTestCase {
                 XCTAssertNotNil(t.inputSchema["properties"]?[r.stringValue!], "\(t.name) requires undeclared \(r)")
             }
         }
+    }
+}
+
+final class NativeUITests: XCTestCase {
+    static let source = """
+    {"type":"XCUIElementTypeApplication","name":"Settings","label":"Settings","rect":{"x":0,"y":0,"width":393,"height":852},"children":[
+      {"type":"XCUIElementTypeWindow","rect":{"x":0,"y":0,"width":393,"height":852},"children":[
+        {"type":"XCUIElementTypeOther","rect":{"x":0,"y":0,"width":393,"height":852},"children":[
+          {"type":"XCUIElementTypeCell","name":"General","label":"General","rect":{"x":16,"y":300,"width":361,"height":52},"isEnabled":true,"children":[
+            {"type":"XCUIElementTypeStaticText","name":"General","label":"General","rect":{"x":60,"y":314,"width":70,"height":22}}
+          ]},
+          {"type":"XCUIElementTypeSwitch","name":"wifi-switch","label":"Wi-Fi","value":"1","rect":{"x":320,"y":200,"width":51,"height":31}},
+          {"type":"XCUIElementTypeButton","name":"offscreen","label":"Hidden","rect":{"x":0,"y":2000,"width":50,"height":50}},
+          {"type":"XCUIElementTypeButton","label":"Invisible","isVisible":false,"rect":{"x":0,"y":10,"width":50,"height":50}}
+        ]}
+      ]}
+    ]}
+    """
+
+    func elements() throws -> [UIElement] {
+        WDASource.flatten(try JSONValue.parse(Self.source), screen: Size(width: 393, height: 852))
+    }
+
+    func testFlatten() throws {
+        let e = try elements()
+        XCTAssertEqual(e.map(\.type), ["Cell", "StaticText", "Switch"])
+        XCTAssertEqual(e[2].value, "1")
+        let j = e[2].json(scale: 2)
+        XCTAssertEqual(j["x"], .int(691))
+        XCTAssertEqual(j["id"], "wifi-switch")
+        XCTAssertEqual(j["label"], "Wi-Fi")
+    }
+
+    func testMatchPrefersInnermostAndHonorsType() throws {
+        let e = try elements()
+        XCTAssertEqual(WDASource.match("general", in: e)?.type, "StaticText")
+        XCTAssertEqual(WDASource.match("general", in: e, type: "cell")?.type, "Cell")
+        XCTAssertEqual(WDASource.match("wifi-switch", in: e)?.label, "Wi-Fi")
+        XCTAssertNil(WDASource.match("bluetooth", in: e))
+    }
+
+    func testHardwareButtons() {
+        XCTAssertEqual(HardwareButton.parse("Volume Up"), .volumeUp)
+        XCTAssertEqual(HardwareButton.volumeDown.wdaName, "volumeDown")
+        XCTAssertNil(HardwareButton.parse("power"))
+    }
+
+    func testThumbnailDifference() {
+        let a = Thumbnail(pixels: [UInt8](repeating: 0, count: 100))
+        var px = [UInt8](repeating: 0, count: 100)
+        for i in 0..<5 { px[i] = 255 }
+        px[50] = 5 // below the noise floor
+        let b = Thumbnail(pixels: px)
+        XCTAssertEqual(a.difference(to: b), 0.05, accuracy: 0.0001)
+        XCTAssertEqual(a.difference(to: a), 0)
     }
 }

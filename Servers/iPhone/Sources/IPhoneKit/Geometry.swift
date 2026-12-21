@@ -36,8 +36,8 @@ public struct Size: Equatable, Sendable {
     }
 }
 
-/// Converts points given in screenshot coordinates into another space (screen points for
-/// iPhone Mirroring, device points for WebDriverAgent). The mapping is proportional, so taps
+/// Converts points given in screenshot coordinates into another space (normalized or device
+/// points). The mapping is proportional, so taps
 /// still land correctly if the window was resized after the screenshot was taken.
 public enum CoordinateMapper {
     /// Allowed slack outside the image, in screenshot units, before a point is rejected.

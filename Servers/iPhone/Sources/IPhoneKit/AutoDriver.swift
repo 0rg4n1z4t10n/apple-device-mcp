@@ -67,7 +67,7 @@ public final class WDALocator {
 
         let apps = try devicectl.listApps(device: d)
         guard let runner = Self.findRunner(in: apps, preferred: bundleId) else {
-            throw ToolError("WebDriverAgent isn't installed on \(d.name). Install the signed WebDriverAgentRunner from the release (see the iPhone README), or use iPhone Mirroring.")
+            throw ToolError("WebDriverAgent isn't installed on \(d.name). Sign and install the WebDriverAgentRunner from the release (see the iPhone README).")
         }
         try devicectl.launch(bundleId: runner.bundleIdentifier, device: d, terminateExisting: true)
         // The runner takes a few seconds to start its HTTP server; the tunnel address can change too.
@@ -83,60 +83,62 @@ public final class WDALocator {
     }
 }
 
-/// Picks WebDriverAgent when it is available (it sees and taps the real screen, even while the
-/// phone is in use) and falls back to iPhone Mirroring. The choice is made once, on first use.
-public final class AutoDriver: PhoneDriver {
-    public var name: String { chosen?.name ?? "auto" }
+/// Native control of the phone: connects to WebDriverAgent (Apple's XCTest UI automation running
+/// on the phone) on first use, starting the installed runner through devicectl if needed.
+public final class NativeDriver: PhoneDriver {
+    public var name: String { "webdriveragent" }
     let locator: WDALocator
     let explicitURL: URL?
-    let mirroring: MirroringDriver?
-    private(set) var chosen: PhoneDriver?
-    private var choiceNote: String?
+    private(set) var connected: WDADriver?
+    private var connectedNote: String?
 
-    /// Pass `mirroring: nil` to require WebDriverAgent.
-    public init(locator: WDALocator, explicitURL: URL?, mirroring: MirroringDriver?) {
+    public init(locator: WDALocator, explicitURL: URL?) {
         self.locator = locator
         self.explicitURL = explicitURL
-        self.mirroring = mirroring
     }
 
     public func resolve() async throws -> PhoneDriver {
-        if let chosen { return chosen }
-        do {
-            let url = try await locator.locate(explicit: explicitURL, launch: true)
-            let d = WDADriver(baseURL: url)
-            chosen = d
-            choiceNote = "Using WebDriverAgent at \(url.absoluteString)."
-            return d
-        } catch {
-            guard let mirroring else { throw error }
-            chosen = mirroring
-            choiceNote = "Using iPhone Mirroring (WebDriverAgent not available: \(error))."
-            return mirroring
-        }
+        if let connected { return connected }
+        let url = try await locator.locate(explicit: explicitURL, launch: true)
+        let d = WDADriver(baseURL: url)
+        connected = d
+        connectedNote = "Connected to WebDriverAgent at \(url.absoluteString)."
+        return d
     }
 
     public func status() async -> [String: JSONValue] {
         do {
             var s = try await resolve().status()
-            if let choiceNote { s["choice"] = .string(choiceNote) }
+            if let connectedNote { s["connection"] = .string(connectedNote) }
             return s
         } catch {
             return ["backend": "webdriveragent", "error": .string(String(describing: error))]
         }
     }
 
-    public func capture() async throws -> Capture { try await resolve().capture() }
-    public func tap(at p: Point, count: Int) async throws { try await resolve().tap(at: p, count: count) }
-    public func longPress(at p: Point, duration: Double) async throws { try await resolve().longPress(at: p, duration: duration) }
-    public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
-        try await resolve().drag(from: a, to: b, duration: duration, hold: hold)
+    /// Runs `op` on the connected driver; if WebDriverAgent went away (the runner was killed or the
+    /// phone reconnected), reconnects once and tries again.
+    func with<T>(_ op: (PhoneDriver) async throws -> T) async throws -> T {
+        let d = try await resolve()
+        do {
+            return try await op(d)
+        } catch let e as ToolError where e.message.hasPrefix("Can't reach WebDriverAgent") {
+            connected = nil
+            return try await op(try await resolve())
+        }
     }
-    public func typeText(_ text: String) async throws { try await resolve().typeText(text) }
-    public func press(_ key: NamedKey, modifiers: Modifiers) async throws { try await resolve().press(key, modifiers: modifiers) }
-    public func goHome() async throws { try await resolve().goHome() }
-    public func appSwitcher() async throws { try await resolve().appSwitcher() }
-    public func spotlight() async throws { try await resolve().spotlight() }
-    public func controlCenter() async throws { try await resolve().controlCenter() }
-    public func launch(bundleId: String) async throws -> Bool { try await resolve().launch(bundleId: bundleId) }
+
+    public func capture() async throws -> Capture { try await with { try await $0.capture() } }
+    public func tap(at p: Point, count: Int) async throws { try await with { try await $0.tap(at: p, count: count) } }
+    public func longPress(at p: Point, duration: Double) async throws { try await with { try await $0.longPress(at: p, duration: duration) } }
+    public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
+        try await with { try await $0.drag(from: a, to: b, duration: duration, hold: hold) }
+    }
+    public func typeText(_ text: String) async throws { try await with { try await $0.typeText(text) } }
+    public func press(_ key: NamedKey, modifiers: Modifiers) async throws { try await with { try await $0.press(key, modifiers: modifiers) } }
+    public func goHome() async throws { try await with { try await $0.goHome() } }
+    public func appSwitcher() async throws { try await with { try await $0.appSwitcher() } }
+    public func spotlight() async throws { try await with { try await $0.spotlight() } }
+    public func controlCenter() async throws { try await with { try await $0.controlCenter() } }
+    public func launch(bundleId: String) async throws -> Bool { try await with { try await $0.launch(bundleId: bundleId) } }
 }

@@ -3,29 +3,14 @@ import Foundation
 import MCPKit
 
 public struct ServerConfig {
-    public enum Backend: String { case auto, mirroring, wda }
-
-    public var backend: Backend = .auto
     /// WebDriverAgent address. When nil it is found through Xcode's device tunnel.
     public var wdaURL: URL?
     public var wdaBundleId: String?
     public var defaultDevice: String?
     public var defaultScale: Double = 2
     public var maxDimension: Double = 1568
-    public var restoreCursor = true
-    public var dragMode: MirroringDriver.DragMode = .auto
-    public var invertScroll = false
 
     public init() {}
-
-    public static func parseBackend(_ s: String) -> Backend? {
-        switch s.lowercased() {
-        case "auto": return .auto
-        case "mirroring", "iphone-mirroring", "mirror": return .mirroring
-        case "wda", "webdriveragent": return .wda
-        default: return nil
-        }
-    }
 
     public static func parseURL(_ s: String) -> URL? {
         let t = s.trimmingCharacters(in: .whitespaces)
@@ -33,25 +18,14 @@ public struct ServerConfig {
         return URL(string: t.hasSuffix("/") ? t : t + "/")
     }
 
-    static func flag(_ s: String?) -> Bool? {
-        guard let s = s?.lowercased() else { return nil }
-        if ["1", "true", "yes", "on"].contains(s) { return true }
-        if ["0", "false", "no", "off"].contains(s) { return false }
-        return nil
-    }
-
     /// Reads IPHONE_MCP_* environment variables.
     public static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> ServerConfig {
         var c = ServerConfig()
-        if let b = env["IPHONE_MCP_BACKEND"].flatMap(parseBackend) { c.backend = b }
         if let u = env["IPHONE_MCP_WDA_URL"].flatMap(parseURL) { c.wdaURL = u }
         if let b = env["IPHONE_MCP_WDA_BUNDLE_ID"], !b.isEmpty { c.wdaBundleId = b }
         if let d = env["IPHONE_MCP_DEVICE"], !d.isEmpty { c.defaultDevice = d }
         if let s = env["IPHONE_MCP_SCALE"], let v = Double(s), v > 0 { c.defaultScale = min(v, 3) }
         if let m = env["IPHONE_MCP_MAX_DIMENSION"], let v = Double(m), v >= 0 { c.maxDimension = v }
-        if let r = flag(env["IPHONE_MCP_RESTORE_CURSOR"]) { c.restoreCursor = r }
-        if let m = env["IPHONE_MCP_DRAG_MODE"].flatMap({ MirroringDriver.DragMode(rawValue: $0.lowercased()) }) { c.dragMode = m }
-        if let i = flag(env["IPHONE_MCP_INVERT_SCROLL"]) { c.invertScroll = i }
         return c
     }
 }
@@ -64,6 +38,8 @@ public final class IPhoneTools: ToolProvider {
 
     /// Size of the last screenshot returned to the agent. Tap coordinates are read in this space.
     private(set) var space: Size?
+    /// Thumbnail of the last screen the agent saw, for iphone_wait_for's "changes" condition.
+    private(set) var lastThumbnail: Thumbnail?
 
     public init(config: ServerConfig, driver: PhoneDriver? = nil, devicectl: Devicectl = Devicectl()) {
         self.config = config
@@ -72,33 +48,25 @@ public final class IPhoneTools: ToolProvider {
             self.driver = driver
             return
         }
-        let mirroring = MirroringDriver()
-        mirroring.restoreCursor = config.restoreCursor
-        mirroring.dragMode = config.dragMode
-        mirroring.invertWheel = config.invertScroll
         let locator = WDALocator(devicectl: devicectl, device: config.defaultDevice, bundleId: config.wdaBundleId)
-        switch config.backend {
-        case .mirroring:
-            self.driver = mirroring
-        case .wda:
-            self.driver = AutoDriver(locator: locator, explicitURL: config.wdaURL, mirroring: nil)
-        case .auto:
-            self.driver = AutoDriver(locator: locator, explicitURL: config.wdaURL, mirroring: mirroring)
-        }
+        self.driver = NativeDriver(locator: locator, explicitURL: config.wdaURL)
     }
 
     /// The driver actually in use (resolving the automatic choice).
     func activeDriver() async throws -> PhoneDriver {
-        if let auto = driver as? AutoDriver { return try await auto.resolve() }
+        if let n = driver as? NativeDriver { return try await n.resolve() }
         return driver
     }
 
     public static let instructions = """
-    Controls the user's iPhone from their Mac. Start with iphone_screenshot (or iphone_read_screen for \
-    the text on screen with tap coordinates). All x/y coordinates are pixels in the most recent \
-    screenshot, origin at the top-left. After each action, take a new screenshot to check the result. \
-    Prefer iphone_tap_text for buttons and labels, iphone_open_app to open apps, and iphone_home to get \
-    back to the Home Screen. Scrolling 'down' shows content further down the page.
+    Controls the user's iPhone natively through Apple's XCTest UI automation (WebDriverAgent), over \
+    Xcode's device connection. Start with iphone_ui_tree (the on-screen elements with labels and tap \
+    coordinates) or iphone_screenshot. All x/y coordinates are pixels in the most recent screenshot, \
+    origin at the top-left. Prefer iphone_tap_element for buttons and labels, iphone_open_app and \
+    iphone_close_app for apps, iphone_alert for system alerts, and iphone_home to get back to the Home \
+    Screen. Action tools accept screenshot_after: true to return the new screen in the same call; use \
+    iphone_wait_for to wait for text to appear or the screen to change. Scrolling 'down' shows content \
+    further down the page.
     """
 
     // MARK: Schemas
@@ -113,9 +81,29 @@ public final class IPhoneTools: ToolProvider {
 
     public var tools: [ToolDefinition] { Self.all }
 
-    public static let all: [ToolDefinition] = [
+    /// Tools that change the screen; they take an optional screenshot_after flag.
+    static let actionTools: Set<String> = [
+        "iphone_tap", "iphone_tap_text", "iphone_double_tap", "iphone_long_press", "iphone_swipe", "iphone_scroll",
+        "iphone_type_text", "iphone_press_key", "iphone_home", "iphone_app_switcher", "iphone_spotlight",
+        "iphone_control_center", "iphone_open_app", "iphone_close_app", "iphone_tap_element",
+        "iphone_press_button", "iphone_alert", "iphone_lock",
+    ]
+
+    public static let all: [ToolDefinition] = base.map { def in
+        guard actionTools.contains(def.name), case .object(var schema) = def.inputSchema,
+              case .object(var props) = schema["properties"] ?? .object([:]) else { return def }
+        if props["screenshot_after"] == nil {
+            props["screenshot_after"] = boolean("Return a screenshot of the result in the same call. Default false, except where noted.")
+        }
+        schema["properties"] = .object(props)
+        var d = def
+        d.inputSchema = .object(schema)
+        return d
+    }
+
+    static let base: [ToolDefinition] = [
         ToolDefinition(name: "iphone_status", title: "iPhone status",
-                       description: "Shows whether the iPhone can be seen and controlled: backend, macOS permissions (Accessibility, Screen Recording), the iPhone Mirroring window or WebDriverAgent connection, and paired devices.",
+                       description: "Shows whether the iPhone can be seen and controlled: the WebDriverAgent connection, the iOS version and paired devices.",
                        inputSchema: schema([:]), readOnly: true),
         ToolDefinition(name: "iphone_screenshot", title: "Screenshot",
                        description: "Takes a screenshot of the iPhone screen. Coordinates for taps and swipes are pixels in this image (top-left origin) until the next screenshot.",
@@ -182,7 +170,7 @@ public final class IPhoneTools: ToolProvider {
         ToolDefinition(name: "iphone_spotlight", title: "Open Spotlight",
                        description: "Opens Spotlight search on the iPhone.", inputSchema: schema([:])),
         ToolDefinition(name: "iphone_control_center", title: "Open Control Center",
-                       description: "Opens Control Center (iPhone Mirroring needs macOS 27 or later for this).", inputSchema: schema([:])),
+                       description: "Opens Control Center.", inputSchema: schema([:])),
         ToolDefinition(name: "iphone_open_app", title: "Open app",
                        description: "Opens an app by name (through Spotlight) or by bundle id (through Xcode's devicectl, or WebDriverAgent).",
                        inputSchema: schema([
@@ -199,6 +187,50 @@ public final class IPhoneTools: ToolProvider {
         ToolDefinition(name: "iphone_list_devices", title: "List devices",
                        description: "Lists iPhones and other devices paired with this Mac in Xcode (devicectl).",
                        inputSchema: schema([:]), readOnly: true),
+        ToolDefinition(name: "iphone_ui_tree", title: "On-screen elements",
+                       description: "Lists the elements on screen as XCTest sees them (buttons, text, fields, cells) with labels and tap coordinates in screenshot pixels.",
+                       inputSchema: schema([
+                           "filter": str("Only elements whose label, id or value contains this."),
+                           "all": boolean("Include unlabeled containers too. Default false."),
+                       ]), readOnly: true),
+        ToolDefinition(name: "iphone_tap_element", title: "Tap element",
+                       description: "Taps the on-screen element whose label, accessibility id or value matches the text (exact matches first). iphone_tap_text uses OCR on the screenshot instead.",
+                       inputSchema: schema([
+                           "text": str("Label, accessibility id or value of the element."),
+                           "type": str("Only this element type, for example Button, Cell, TextField, Switch."),
+                           "index": ["type": "integer", "description": "Which match when several match, 0-based. Default 0."],
+                       ], required: ["text"])),
+        ToolDefinition(name: "iphone_alert", title: "System alert",
+                       description: "Reads or answers the alert on screen (permission prompts and the like).",
+                       inputSchema: schema([
+                           "action": ["type": "string", "enum": ["read", "accept", "dismiss"], "description": "read (default), accept or dismiss."],
+                           "button": str("Press this button by name instead of the default accept or dismiss button."),
+                       ])),
+        ToolDefinition(name: "iphone_press_button", title: "Press hardware button",
+                       description: "Presses a hardware button: home, volume_up or volume_down.",
+                       inputSchema: schema(["button": ["type": "string", "enum": ["home", "volume_up", "volume_down"], "description": "Which button."]], required: ["button"])),
+        ToolDefinition(name: "iphone_lock", title: "Lock or wake",
+                       description: "Locks the iPhone, or wakes it to the Lock Screen with locked: false (a passcode still has to be entered on the phone).",
+                       inputSchema: schema(["locked": boolean("true locks (default), false wakes.")])),
+        ToolDefinition(name: "iphone_close_app", title: "Quit app",
+                       description: "Quits an app by bundle id or name.",
+                       inputSchema: schema([
+                           "bundle_id": str("Bundle identifier, for example com.apple.Preferences."),
+                           "name": str("App name, looked up with Xcode's devicectl."),
+                           "device": str("Device name or identifier. Default: the only paired iPhone."),
+                       ])),
+        ToolDefinition(name: "iphone_active_app", title: "Frontmost app",
+                       description: "Shows which app is in front, with its bundle id.",
+                       inputSchema: schema([:]), readOnly: true),
+        ToolDefinition(name: "iphone_wait_for", title: "Wait for the screen",
+                       description: "Waits until text appears or disappears on screen, the screen changes from the last screenshot, or the screen stops changing. Returns a screenshot when done.",
+                       inputSchema: schema([
+                           "text": str("Text to wait for (OCR, ignoring case)."),
+                           "gone": boolean("Wait for the text to disappear instead. Default false."),
+                           "until": ["type": "string", "enum": ["text", "changes", "settles"],
+                                     "description": "text (default when text is given), changes (anything differs from the last screenshot), or settles (stops changing)."],
+                           "timeout": num("Seconds to wait at most, up to 60. Default 10."),
+                       ]), readOnly: true),
         ToolDefinition(name: "iphone_wait", title: "Wait",
                        description: "Waits a number of seconds (at most 30) for the screen to settle.",
                        inputSchema: schema(["seconds": num("Seconds to wait.")], required: ["seconds"]), readOnly: true),
@@ -208,6 +240,22 @@ public final class IPhoneTools: ToolProvider {
 
     public func call(name: String, arguments: [String: JSONValue]) async -> ToolResult {
         let args = Args(arguments)
+        var result = await run(name: name, args: args)
+        let defaultAfter = (name == "iphone_open_app")
+        let wantShot = ((try? args.bool("screenshot_after")) ?? nil) ?? defaultAfter
+        if !result.isError, Self.actionTools.contains(name), wantShot {
+            do {
+                try await Task.sleep(nanoseconds: 600_000_000)
+                let shot = try await screenshot(Args([:]))
+                result.content.append(contentsOf: shot.content)
+            } catch {
+                result.content.append(.text("(No screenshot afterwards: \(error))"))
+            }
+        }
+        return result
+    }
+
+    func run(name: String, args: Args) async -> ToolResult {
         do {
             switch name {
             case "iphone_status": return try await status()
@@ -236,6 +284,22 @@ public final class IPhoneTools: ToolProvider {
             case "iphone_open_app": return try await openApp(args)
             case "iphone_list_apps": return try await listApps(args)
             case "iphone_list_devices": return try await listDevices()
+            case "iphone_wait_for": return try await waitFor(args)
+            case "iphone_ui_tree": return try await uiTree(args)
+            case "iphone_tap_element": return try await tapElement(args)
+            case "iphone_alert": return try await alert(args)
+            case "iphone_press_button":
+                let name = try args.requireString("button")
+                guard let b = HardwareButton.parse(name) else { throw ToolError("button must be home, volume_up or volume_down.") }
+                try await native().pressButton(b)
+                return .text("Pressed \(b.rawValue).")
+            case "iphone_lock":
+                let locked = try args.bool("locked") ?? true
+                try await native().setLocked(locked)
+                return .text(locked ? "Locked the iPhone." : "Woke the iPhone.")
+            case "iphone_close_app": return try await closeApp(args)
+            case "iphone_active_app":
+                return .text(JSONValue.object(try await native().activeApp()).jsonString())
             case "iphone_wait":
                 let s = min(max(try args.requireDouble("seconds"), 0), 30)
                 try await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000))
@@ -266,6 +330,7 @@ public final class IPhoneTools: ToolProvider {
         }
         let data = try ImageCodec.encode(resized, format: format)
         space = Size(width: Double(w), height: Double(h))
+        lastThumbnail = Thumbnail(capture.image)
         return Rendered(data: data, format: format, width: w, height: h)
     }
 
@@ -418,24 +483,22 @@ public final class IPhoneTools: ToolProvider {
         }
         guard let name, !name.isEmpty else { throw ToolError("Pass 'name' or 'bundle_id'.") }
 
-        if try await activeDriver() is WDADriver {
-            let d = try devicectl.resolve(device)
-            let apps = try devicectl.listApps(device: d)
-            guard let app = DevicectlParser.findApp(apps, query: name) else {
-                throw ToolError("No app named '\(name)' found on \(d.name). Try iphone_list_apps.")
-            }
+        if try await activeDriver() is WDADriver,
+           let d = try? devicectl.resolve(device),
+           let apps = try? devicectl.listApps(device: d),
+           let app = DevicectlParser.findApp(apps, query: name) {
             _ = try await driver.launch(bundleId: app.bundleIdentifier)
             return .text("Opened \(app.name ?? app.bundleIdentifier).")
         }
 
-        // iPhone Mirroring: Spotlight, type the name, open the top hit.
+        // Without devicectl: Spotlight on the phone, type the name, open the top hit.
         try await driver.spotlight()
         try await Task.sleep(nanoseconds: 700_000_000)
         try await driver.typeText(name)
         try await Task.sleep(nanoseconds: 1_000_000_000)
         try await driver.press(.return, modifiers: [])
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        return .text("Searched Spotlight for '\(name)' and opened the top result. Take a screenshot to confirm.")
+        return .text("Searched Spotlight for '\(name)' and opened the top result.")
     }
 
     func listApps(_ args: Args) async throws -> ToolResult {
@@ -453,10 +516,163 @@ public final class IPhoneTools: ToolProvider {
         return .text(JSONValue.array(devices.map(\.json)).jsonString())
     }
 
+    // MARK: Native (XCTest) tools
+
+    func native() async throws -> NativeControl {
+        guard let n = try await activeDriver() as? NativeControl else {
+            throw ToolError("WebDriverAgent isn't connected.")
+        }
+        return n
+    }
+
+    /// Screenshot pixels per device point.
+    func pixelsPerPoint(_ n: NativeControl) async throws -> Double {
+        let pts = try await n.screenSize()
+        let s = try await currentSpace()
+        return pts.width > 0 ? s.width / pts.width : 1
+    }
+
+    func uiTree(_ args: Args) async throws -> ToolResult {
+        let n = try await native()
+        var elements = try await n.uiTree()
+        if try args.bool("all") != true {
+            elements = elements.filter { $0.title != nil || !WDASource.structural.contains($0.type) }
+        }
+        if let f = try args.string("filter"), !f.isEmpty {
+            elements = elements.filter { [$0.label, $0.name, $0.value].compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(f) } }
+        }
+        let scale = try await pixelsPerPoint(n)
+        let s = try await currentSpace()
+        let body: JSONValue = [
+            "width": .int(Int(s.width)), "height": .int(Int(s.height)),
+            "elements": .array(elements.prefix(400).map { $0.json(scale: scale) }),
+        ]
+        let note = elements.count > 400 ? " (first 400 shown; use filter)" : ""
+        return .text("\(elements.count) elements\(note). x/y are tap coordinates in a \(Int(s.width))×\(Int(s.height)) screenshot.\n" + body.jsonString())
+    }
+
+    func tapElement(_ args: Args) async throws -> ToolResult {
+        let n = try await native()
+        let query = try args.requireString("text")
+        let elements = try await n.uiTree()
+        guard let e = WDASource.match(query, in: elements, type: try args.string("type"), index: max(0, try args.int("index") ?? 0)) else {
+            let seen = elements.compactMap(\.title).prefix(40).joined(separator: " | ")
+            return .error("No element matches '\(query)'. On screen: \(seen.isEmpty ? "nothing labeled" : seen)")
+        }
+        let pts = try await n.screenSize()
+        let p = Point(x: e.rect.midX / pts.width, y: e.rect.midY / pts.height)
+        try await driver.tap(at: p, count: 1)
+        return .text("Tapped \(e.type) '\(e.title ?? query)'.")
+    }
+
+    func alert(_ args: Args) async throws -> ToolResult {
+        let n = try await native()
+        let action = (try args.string("action") ?? "read").lowercased()
+        guard let current = try await n.alert() else { return .text("No alert is showing.") }
+        switch action {
+        case "read":
+            return .text(JSONValue.object(["text": .string(current.text), "buttons": .array(current.buttons.map { .string($0) })]).jsonString())
+        case "accept", "dismiss":
+            let button = try args.string("button")
+            if let button, !current.buttons.contains(where: { $0.caseInsensitiveCompare(button) == .orderedSame }) {
+                throw ToolError("The alert has no '\(button)' button. Buttons: \(current.buttons.joined(separator: ", ")).")
+            }
+            try await n.respondToAlert(accept: action == "accept", button: button)
+            return .text("\(action == "accept" ? "Accepted" : "Dismissed") the alert '\(current.text)'\(button.map { " with \($0)" } ?? "").")
+        default:
+            throw ToolError("action must be read, accept or dismiss.")
+        }
+    }
+
+    func closeApp(_ args: Args) async throws -> ToolResult {
+        let n = try await native()
+        var bundleId = try args.string("bundle_id")
+        if bundleId == nil || bundleId!.isEmpty {
+            guard let name = try args.string("name"), !name.isEmpty else { throw ToolError("Pass 'bundle_id' or 'name'.") }
+            let d = try devicectl.resolve(try args.string("device") ?? config.defaultDevice)
+            guard let app = DevicectlParser.findApp(try devicectl.listApps(device: d), query: name) else {
+                throw ToolError("No app named '\(name)' found. Try iphone_list_apps.")
+            }
+            bundleId = app.bundleIdentifier
+        }
+        let ok = try await n.terminate(bundleId: bundleId!)
+        return .text(ok ? "Quit \(bundleId!)." : "\(bundleId!) wasn't running.")
+    }
+
+    // MARK: Waiting
+
+    func waitFor(_ args: Args) async throws -> ToolResult {
+        let timeout = min(max(try args.double("timeout") ?? 10, 0.5), 60)
+        let text = try args.string("text")
+        let gone = try args.bool("gone") ?? false
+        let until = (try args.string("until") ?? (text == nil ? "changes" : "text")).lowercased()
+        let condition: WaitCondition
+        switch until {
+        case "text":
+            guard let text, !text.isEmpty else { throw ToolError("Pass 'text' to wait for.") }
+            condition = gone ? .textDisappears(text) : .textAppears(text)
+        case "changes": condition = .changes
+        case "settles": condition = .settles
+        default: throw ToolError("until must be text, changes or settles.")
+        }
+        let baseline = lastThumbnail
+        var previous: Thumbnail?
+        let start = Date()
+        var lastCapture: Capture?
+        var met = false
+        while true {
+            let capture = try await driver.capture()
+            lastCapture = capture
+            let thumb = Thumbnail(capture.image)
+            switch condition {
+            case .textAppears(let q), .textDisappears(let q):
+                let space = Size(width: capture.size.width, height: capture.size.height)
+                let items = try TextRecognizer.recognize(capture.image, space: space, fast: false)
+                var found = TextRecognizer.match(q, in: items) != nil
+                if !found, let n = try? await activeDriver() as? NativeControl, let tree = try? await n.uiTree() {
+                    found = WDASource.match(q, in: tree) != nil
+                }
+                met = (condition == .textAppears(q)) ? found : !found
+            case .changes:
+                if let baseline, let thumb {
+                    met = thumb.difference(to: baseline) > WaitCondition.changeThreshold
+                } else if previous == nil {
+                    met = false
+                } else if let p = previous, let thumb {
+                    met = thumb.difference(to: p) > WaitCondition.changeThreshold
+                }
+            case .settles:
+                if let p = previous, let thumb { met = thumb.difference(to: p) <= WaitCondition.changeThreshold }
+            }
+            previous = thumb ?? previous
+            if met || Date().timeIntervalSince(start) >= timeout { break }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        var content: [ToolContent] = []
+        if let lastCapture {
+            let r = try render(lastCapture, scale: config.defaultScale, maxDimension: config.maxDimension, format: .png)
+            content.append(.image(data: r.data, mimeType: r.format.mimeType))
+            content.append(.text("Screenshot is \(r.width)×\(r.height) px."))
+        }
+        let secs = String(format: "%.1f", Date().timeIntervalSince(start))
+        let what: String
+        switch condition {
+        case .textAppears(let q): what = "'\(q)' to appear"
+        case .textDisappears(let q): what = "'\(q)' to disappear"
+        case .changes: what = "the screen to change"
+        case .settles: what = "the screen to settle"
+        }
+        if met {
+            content.insert(.text("Done waiting for \(what) after \(secs) s."), at: 0)
+            return ToolResult(content: content)
+        }
+        content.insert(.text("Timed out after \(secs) s waiting for \(what)."), at: 0)
+        return ToolResult(content: content, isError: true)
+    }
+
     func status() async throws -> ToolResult {
         var s = await driver.status()
         s["serverVersion"] = .string(Version.current)
-        if let app = Permissions.responsibleAppName() { s["permissionsBelongTo"] = .string(app) }
         if let devices = try? devicectl.listDevices() {
             s["pairedDevices"] = .array(devices.filter(\.isPhoneOrPad).map(\.json))
         } else {

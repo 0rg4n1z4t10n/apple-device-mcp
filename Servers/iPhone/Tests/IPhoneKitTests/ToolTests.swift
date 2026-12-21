@@ -5,7 +5,7 @@ import XCTest
 @testable import MCPKit
 
 /// A phone that draws a few labels and records what was done to it.
-final class FakePhone: PhoneDriver {
+final class FakePhone: PhoneDriver, NativeControl {
     let name = "fake"
     let size = Size(width: 300, height: 600)
     var labels: [(String, CGPoint)] = [("Settings", CGPoint(x: 40, y: 100)), ("Wi-Fi", CGPoint(x: 40, y: 300))]
@@ -15,16 +15,29 @@ final class FakePhone: PhoneDriver {
     var keys: [NamedKey] = []
     var homeCount = 0
     var spotlightCount = 0
+    var captures = 0
+    var background: CGFloat = 1
+    /// After this many captures, a "Done" label appears (for wait_for tests).
+    var doneAfter: Int?
+    var alertText: String?
+    var alertAnswers: [(Bool, String?)] = []
+    var pressed: [HardwareButton] = []
+    var terminated: [String] = []
 
     func status() async -> [String: JSONValue] { ["backend": "fake"] }
 
     func capture() async throws -> Capture {
+        captures += 1
+        if let doneAfter, captures > doneAfter, !labels.contains(where: { $0.0 == "Done" }) {
+            labels.append(("Done", CGPoint(x: 40, y: 500)))
+            background = 0.75
+        }
         let scale = 2
         let w = Int(size.width) * scale, h = Int(size.height) * scale
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.setFillColor(CGColor(red: background, green: background, blue: background, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         let font = CTFontCreateWithName("Helvetica" as CFString, 22 * CGFloat(scale), nil)
         for (text, origin) in labels {
@@ -50,6 +63,24 @@ final class FakePhone: PhoneDriver {
     func spotlight() async throws { spotlightCount += 1 }
     func controlCenter() async throws {}
     func launch(bundleId: String) async throws -> Bool { false }
+
+    // NativeControl
+    func screenSize() async throws -> Size { size }
+    func uiTree() async throws -> [UIElement] {
+        labels.map { UIElement(type: "Button", label: $0.0, name: nil, value: nil,
+                               rect: Box(x: Double($0.1.x), y: Double($0.1.y) - 20, width: 80, height: 24), enabled: true) }
+    }
+    func alert() async throws -> (text: String, buttons: [String])? {
+        alertText.map { ($0, ["Allow", "Don't Allow"]) }
+    }
+    func respondToAlert(accept: Bool, button: String?) async throws {
+        alertAnswers.append((accept, button))
+        alertText = nil
+    }
+    func pressButton(_ button: HardwareButton) async throws { pressed.append(button) }
+    func setLocked(_ locked: Bool) async throws {}
+    func terminate(bundleId: String) async throws -> Bool { terminated.append(bundleId); return true }
+    func activeApp() async throws -> [String: JSONValue] { ["bundleId": "com.apple.springboard"] }
 }
 
 final class ToolTests: XCTestCase {
@@ -155,5 +186,77 @@ final class ToolTests: XCTestCase {
 
         let none = await tools.call(name: "iphone_tap_text", arguments: ["text": "Bluetooth"])
         XCTAssertTrue(none.isError)
+    }
+
+    func testUITreeAndTapElement() async throws {
+        let (tools, phone) = makeTools()
+        let r = await tools.call(name: "iphone_ui_tree", arguments: [:])
+        XCTAssertFalse(r.isError, text(r))
+        XCTAssertTrue(text(r).contains("Wi-Fi"))
+        XCTAssertTrue(text(r).contains("600×1200"), text(r))
+
+        let t = await tools.call(name: "iphone_tap_element", arguments: ["text": "wi-fi"])
+        XCTAssertFalse(t.isError, text(t))
+        // Box is x 40..120, y 280..304 in a 300×600 point screen.
+        XCTAssertEqual(phone.taps.last!.x, 80.0 / 300, accuracy: 0.001)
+        XCTAssertEqual(phone.taps.last!.y, 292.0 / 600, accuracy: 0.001)
+
+        let none = await tools.call(name: "iphone_tap_element", arguments: ["text": "Bluetooth"])
+        XCTAssertTrue(none.isError)
+    }
+
+    func testAlertsButtonsAndApps() async throws {
+        let (tools, phone) = makeTools()
+        let empty = await tools.call(name: "iphone_alert", arguments: [:])
+        XCTAssertEqual(text(empty), "No alert is showing.")
+        phone.alertText = "Allow notifications?"
+        let read = await tools.call(name: "iphone_alert", arguments: ["action": "read"])
+        XCTAssertTrue(text(read).contains("Don't Allow"), text(read))
+        let wrong = await tools.call(name: "iphone_alert", arguments: ["action": "accept", "button": "Maybe"])
+        XCTAssertTrue(wrong.isError)
+        let ok = await tools.call(name: "iphone_alert", arguments: ["action": "accept", "button": "Allow"])
+        XCTAssertFalse(ok.isError, text(ok))
+        XCTAssertEqual(phone.alertAnswers.first?.0, true)
+        XCTAssertEqual(phone.alertAnswers.first?.1, "Allow")
+
+        _ = await tools.call(name: "iphone_press_button", arguments: ["button": "volume_up"])
+        XCTAssertEqual(phone.pressed, [.volumeUp])
+        _ = await tools.call(name: "iphone_close_app", arguments: ["bundle_id": "com.apple.Preferences"])
+        XCTAssertEqual(phone.terminated, ["com.apple.Preferences"])
+        let active = await tools.call(name: "iphone_active_app", arguments: [:])
+        XCTAssertTrue(text(active).contains("springboard"))
+    }
+
+    func testWaitForText() async throws {
+        let (tools, phone) = makeTools()
+        phone.doneAfter = 2
+        let r = await tools.call(name: "iphone_wait_for", arguments: ["text": "Done", "timeout": 10])
+        XCTAssertFalse(r.isError, text(r))
+        XCTAssertTrue(text(r).hasPrefix("Done waiting"), text(r))
+        XCTAssertTrue(r.content.contains { if case .image = $0 { return true } else { return false } })
+
+        let gone = await tools.call(name: "iphone_wait_for", arguments: ["text": "Settings", "gone": true, "timeout": 1])
+        XCTAssertTrue(gone.isError, "Settings never goes away")
+        XCTAssertTrue(text(gone).hasPrefix("Timed out"))
+    }
+
+    func testWaitForChangesAndSettles() async throws {
+        let (tools, phone) = makeTools()
+        _ = await tools.call(name: "iphone_screenshot", arguments: [:])
+        phone.doneAfter = phone.captures + 1
+        let changed = await tools.call(name: "iphone_wait_for", arguments: ["until": "changes", "timeout": 5])
+        XCTAssertFalse(changed.isError, text(changed))
+        let settled = await tools.call(name: "iphone_wait_for", arguments: ["until": "settles", "timeout": 5])
+        XCTAssertFalse(settled.isError, text(settled))
+    }
+
+    func testScreenshotAfterAction() async throws {
+        let (tools, _) = makeTools()
+        let r = await tools.call(name: "iphone_tap", arguments: ["x": 10, "y": 10, "screenshot_after": true])
+        XCTAssertFalse(r.isError, text(r))
+        XCTAssertTrue(r.content.contains { if case .image = $0 { return true } else { return false } })
+        let plain = await tools.call(name: "iphone_tap", arguments: ["x": 10, "y": 10])
+        XCTAssertFalse(plain.content.contains { if case .image = $0 { return true } else { return false } })
+        XCTAssertNotNil(IPhoneTools.all.first { $0.name == "iphone_tap" }?.inputSchema["properties"]?["screenshot_after"])
     }
 }

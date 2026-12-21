@@ -53,8 +53,8 @@ public enum WDARequests {
 
 /// Sees and drives the phone through WebDriverAgent, the XCUITest-based agent from Appium,
 /// running on the phone and reachable over HTTP (for example after `iproxy 8100 8100` or
-/// `go-ios forward 8100 8100`). Unlike iPhone Mirroring it works while the phone is in use.
-public final class WDADriver: PhoneDriver {
+/// `go-ios forward 8100 8100`). It sends real touch and key events to the phone itself.
+public final class WDADriver: PhoneDriver, NativeControl {
     public let name = "webdriveragent"
     public let baseURL: URL
     private var sessionId: String?
@@ -76,7 +76,7 @@ public final class WDADriver: PhoneDriver {
         guard let url = URL(string: path, relativeTo: baseURL) else { throw ToolError("Bad WebDriverAgent path \(path).") }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
-        if let body {
+        if let body = body ?? (method == "POST" ? JSONValue.object([:]) : nil) {
             req.httpBody = Data(body.jsonString().utf8)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
@@ -122,7 +122,7 @@ public final class WDADriver: PhoneDriver {
         }
     }
 
-    func screenSize() async throws -> Size {
+    public func screenSize() async throws -> Size {
         if let cachedSize { return cachedSize }
         let r = try await sessionRequest("GET", "window/size")
         guard let w = r["value"]?["width"]?.doubleValue, let h = r["value"]?["height"]?.doubleValue, w > 0, h > 0 else {
@@ -213,5 +213,52 @@ public final class WDADriver: PhoneDriver {
     public func launch(bundleId: String) async throws -> Bool {
         try await sessionRequest("POST", "wda/apps/launch", ["bundleId": .string(bundleId)])
         return true
+    }
+
+    // MARK: NativeControl
+
+    public func uiTree() async throws -> [UIElement] {
+        let r = try await sessionRequest("GET", "source?format=json")
+        guard let root = r["value"], root != .null else { throw ToolError("WebDriverAgent returned no UI tree.") }
+        let size = try? await screenSize()
+        return WDASource.flatten(root, screen: size)
+    }
+
+    public func alert() async throws -> (text: String, buttons: [String])? {
+        let r: JSONValue
+        do {
+            r = try await sessionRequest("GET", "alert/text")
+        } catch {
+            if String(describing: error).contains("no such alert") { return nil }
+            throw error
+        }
+        guard let text = r["value"]?.stringValue else { return nil }
+        let b = try? await sessionRequest("GET", "wda/alert/buttons")
+        let buttons = b?["value"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        return (text, buttons)
+    }
+
+    public func respondToAlert(accept: Bool, button: String?) async throws {
+        var body: JSONValue = [:]
+        if let button, !button.isEmpty { body = ["name": .string(button)] }
+        try await sessionRequest("POST", accept ? "alert/accept" : "alert/dismiss", body)
+    }
+
+    public func pressButton(_ button: HardwareButton) async throws {
+        try await sessionRequest("POST", "wda/pressButton", ["name": .string(button.wdaName)])
+    }
+
+    public func setLocked(_ locked: Bool) async throws {
+        try await request("POST", locked ? "wda/lock" : "wda/unlock")
+    }
+
+    public func terminate(bundleId: String) async throws -> Bool {
+        let r = try await sessionRequest("POST", "wda/apps/terminate", ["bundleId": .string(bundleId)])
+        return r["value"]?.boolValue ?? true
+    }
+
+    public func activeApp() async throws -> [String: JSONValue] {
+        let r = try await request("GET", "wda/activeAppInfo")
+        return r["value"]?.objectValue ?? [:]
     }
 }

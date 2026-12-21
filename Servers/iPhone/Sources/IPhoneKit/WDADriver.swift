@@ -76,7 +76,8 @@ public final class WDADriver: PhoneDriver, NativeControl {
         guard let url = URL(string: path, relativeTo: baseURL) else { throw ToolError("Bad WebDriverAgent path \(path).") }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
-        if let body = body ?? (method == "POST" ? JSONValue.object([:]) : nil) {
+        let defaultBody: JSONValue? = method == "POST" ? .object([:]) : Optional<JSONValue>.none
+        if let body = body ?? defaultBody {
             req.httpBody = Data(body.jsonString().utf8)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }

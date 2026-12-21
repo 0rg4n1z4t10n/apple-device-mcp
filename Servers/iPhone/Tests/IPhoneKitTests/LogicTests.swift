@@ -109,6 +109,24 @@ final class DevicectlTests: XCTestCase {
         XCTAssertEqual(Array(runner.lastArgs.prefix(3)), ["devicectl", "list", "devices"])
     }
 
+    func testOpenURLAndClipboardCommands() throws {
+        final class Recorder: CommandRunner {
+            var calls: [[String]] = []
+            func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (status: Int32, stdout: String, stderr: String) {
+                calls.append(arguments)
+                return (0, "copied text", "")
+            }
+        }
+        let r = Recorder()
+        let d = Devicectl(runner: r)
+        let device = DeviceInfo(identifier: "UUID-1", name: "Test iPhone")
+        try d.openURL("myapp://path", device: device)
+        XCTAssertEqual(Array(r.calls[0].prefix(4)), ["devicectl", "device", "process", "openURL"])
+        XCTAssertTrue(r.calls[0].contains("myapp://path") && r.calls[0].contains("UUID-1"))
+        XCTAssertEqual(try d.pasteboardText(device: device), "copied text")
+        XCTAssertEqual(Array(r.calls[1].prefix(4)), ["devicectl", "device", "pasteboard", "paste"])
+    }
+
     func testWDAURL() {
         XCTAssertEqual(WDALocator.url(host: "fd12:3456::1", port: 8100)?.absoluteString, "http://[fd12:3456::1]:8100/")
         XCTAssertEqual(WDALocator.url(host: "127.0.0.1", port: 8100)?.absoluteString, "http://127.0.0.1:8100/")

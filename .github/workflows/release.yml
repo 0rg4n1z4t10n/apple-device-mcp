@@ -15,8 +15,10 @@ on:
 permissions:
   contents: read
 
+# Runs on main never cancel each other: with several pushes a minute, a shared group kept
+# replacing the waiting run and no release went out. Only pull-request runs are grouped.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

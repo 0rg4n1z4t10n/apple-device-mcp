@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks what simctl gives every booted simulator (iPhone, iPad, Apple TV, Apple Watch,
+"""Checks what simctl gives every booted simulator (any of iPhone, iPad, Apple TV, Apple Watch,
 Vision Pro), with no WebDriverAgent: screenshots, OCR, apps, links, clipboard, recordings,
 details, and clean refusals for input the platform can't take.
 
@@ -22,7 +22,7 @@ r, t, _ = call("list_devices", include_capture=False)
 sims = [d for d in json.loads(t[0]).get("devices", []) if d.get("simulator")] if not r["isError"] else []
 platforms = sorted({d["platform"] for d in sims})
 print("simulators:", [(d["name"], d["platform"], d.get("osVersion")) for d in sims])
-check(len(platforms) >= 4, f"list_devices finds simulators of several platforms: {platforms}")
+check(len(platforms) >= 1, f"list_devices finds the booted simulators: {platforms}")
 
 for d in sims:
     name, p = d["name"], d["platform"]

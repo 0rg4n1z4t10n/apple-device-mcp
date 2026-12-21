@@ -253,6 +253,18 @@ public final class WDADriver: PhoneDriver, NativeControl {
         _ = try await sessionRequest("POST", "wda/pressButton", .object(body))
     }
 
+    /// The device's clipboard text through WebDriverAgent (wda/getPasteboard, base64).
+    public func pasteboardText() async throws -> String {
+        let r = try await sessionRequest("POST", "wda/getPasteboard", ["contentType": "plaintext"])
+        guard let b64 = r["value"]?.stringValue, let d = Data(base64Encoded: b64) else { return "" }
+        return String(decoding: d, as: UTF8.self)
+    }
+
+    public func setPasteboard(_ text: String) async throws {
+        _ = try await sessionRequest("POST", "wda/setPasteboard",
+                                     ["content": .string(Data(text.utf8).base64EncodedString()), "contentType": "plaintext"])
+    }
+
     public func pressButton(_ button: HardwareButton) async throws {
         try await sessionRequest("POST", "wda/pressButton", ["name": .string(button.wdaName)])
     }

@@ -454,11 +454,24 @@ public final class FleetTools: ToolProvider {
             try sim.openURL(udid, url)
             return try await withScreenshot(.text("Opened \(url) on \(d.name)."), d, args: args, default: false)
         case "clipboard":
+            // simctl first; WebDriverAgent's pasteboard when simctl's times out.
             if let text = try args.string("text") {
-                try sim.copy(udid, text)
+                do {
+                    try sim.copy(udid, text)
+                } catch {
+                    guard touch || p == .tvOS else { throw error }
+                    try await wda(simulatorWDA).setPasteboard(text)
+                }
                 return .text("Put \(text.count) characters on \(d.name)'s clipboard.")
             }
-            return .text(JSONValue.object(["device": .string(d.name), "text": .string(try sim.paste(udid))]).jsonString())
+            let text: String
+            do {
+                text = try sim.paste(udid)
+            } catch {
+                guard touch || p == .tvOS else { throw error }
+                text = try await wda(simulatorWDA).pasteboardText()
+            }
+            return .text(JSONValue.object(["device": .string(d.name), "text": .string(text)]).jsonString())
         case "list_apps":
             var apps = try sim.listApps(udid)
             if let f = try args.string("filter") {

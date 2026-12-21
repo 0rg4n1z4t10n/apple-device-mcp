@@ -72,9 +72,30 @@ public final class Simctl {
 
     public func openURL(_ udid: String, _ url: String) throws { _ = try run(["openurl", udid, url]) }
     public func launch(_ udid: String, _ bundleId: String) throws { _ = try run(["launch", udid, bundleId]) }
-    public func terminate(_ udid: String, _ bundleId: String) throws { _ = try run(["terminate", udid, bundleId]) }
-    public func copy(_ udid: String, _ text: String) throws { _ = try run(["pbcopy", udid], input: Data(text.utf8)) }
-    public func paste(_ udid: String) throws -> String { try run(["pbpaste", udid]) }
+    /// Quits an app; an app that isn't running (ESRCH) counts as quit.
+    public func terminate(_ udid: String, _ bundleId: String) throws {
+        do {
+            _ = try run(["terminate", udid, bundleId])
+        } catch let e as ToolError where e.message.contains("code=3)") || e.message.contains("found nothing to terminate") {
+            return
+        }
+    }
+
+    /// The simulator's pasteboard can time out (ETIMEDOUT) right after boot or while an app
+    /// starts; try a few times.
+    func retrying<T>(_ op: () throws -> T) throws -> T {
+        var last: Error?
+        for attempt in 0..<3 {
+            do { return try op() } catch {
+                last = error
+                Thread.sleep(forTimeInterval: Double(attempt + 1) * 1.5)
+            }
+        }
+        throw last!
+    }
+
+    public func copy(_ udid: String, _ text: String) throws { try retrying { _ = try run(["pbcopy", udid], input: Data(text.utf8)) } }
+    public func paste(_ udid: String) throws -> String { try retrying { try run(["pbpaste", udid]) } }
 
     /// Installed apps, from `simctl listapps` (a property list, converted to JSON with plutil).
     public func listApps(_ udid: String) throws -> [AppInfo] {

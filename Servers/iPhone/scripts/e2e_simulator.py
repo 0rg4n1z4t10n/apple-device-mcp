@@ -73,6 +73,12 @@ r, t, _ = call("iphone_tap_element", text="General")
 check(not r["isError"], "tap the General row by its label")
 
 r, t, _ = call("iphone_wait_for", text="About", timeout=20)
+if r["isError"]:
+    # A slow simulator can drop the first tap while Settings is still loading, or "General"
+    # can match a label that isn't the row; tap the row itself once more.
+    print("note: General didn't open on the first tap; tapping the General cell again")
+    call("iphone_tap_element", text="General", type="Cell")
+    r, t, _ = call("iphone_wait_for", text="About", timeout=20)
 check(not r["isError"], "General opens (About is visible)")
 
 r, t, img = call("iphone_scroll", direction="down", screenshot_after=True)

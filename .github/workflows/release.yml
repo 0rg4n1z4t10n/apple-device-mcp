@@ -56,7 +56,17 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[test]" pyinstaller
 
-      - name: Unit and protocol tests (source)
+      - name: Fetch pyatv's fake Apple TV for end-to-end tests
+        run: |
+          V="$(python -c 'import importlib.metadata as m; print(m.version("pyatv"))')"
+          SRC="$RUNNER_TEMP/pyatv-src"
+          mkdir -p "$SRC/fake"
+          python -m pip download --no-binary :all: --no-deps "pyatv==$V" -d "$SRC"
+          tar -xzf "$SRC/pyatv-$V.tar.gz" -C "$SRC"
+          cp -R "$SRC/pyatv-$V/tests" "$SRC/fake/tests"
+          echo "PYATV_SOURCE=$SRC/fake" >> "$GITHUB_ENV"
+
+      - name: Unit, protocol and end-to-end tests (source)
         run: python -m pytest -v
 
       - name: Build package

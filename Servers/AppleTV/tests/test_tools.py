@@ -53,7 +53,7 @@ class FakeApps:
 @pytest.fixture
 def fake(monkeypatch):
     log = []
-    atv = SimpleNamespace(remote_control=FakeRC(log), keyboard=FakeKeyboard(), apps=FakeApps(log))
+    atv = SimpleNamespace(remote_control=FakeRC(log), keyboard=FakeKeyboard(), apps=FakeApps(log), power=FakeRC(log))
 
     async def connect(device=None):
         return atv

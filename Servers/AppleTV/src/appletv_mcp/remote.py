@@ -54,10 +54,12 @@ BUTTONS: dict[str, str] = {
     "guide": "guide",
     "control_center": "control_center",
     "screensaver": "screensaver",
-    "suspend": "suspend",
-    "sleep": "suspend",
-    "wakeup": "wakeup",
-    "wake": "wakeup",
+    "suspend": "power_off",
+    "sleep": "power_off",
+    "power_off": "power_off",
+    "wakeup": "power_on",
+    "wake": "power_on",
+    "power_on": "power_on",
 }
 
 # Buttons whose pyatv method takes an InputAction (single, double, hold).
@@ -82,6 +84,21 @@ PROTOCOLS: dict[str, Protocol] = {
 
 class RemoteError(Exception):
     """A failure with a message meant for the agent."""
+
+
+async def send_button(atv: Any, name: str, action: InputAction = InputAction.SingleTap) -> None:
+    """Send one normalized button to a connected device."""
+    if name == "power_off":
+        await atv.power.turn_off()
+        return
+    if name == "power_on":
+        await atv.power.turn_on()
+        return
+    method = getattr(atv.remote_control, name)
+    if name in ACTION_BUTTONS:
+        await method(action)
+    else:
+        await method()
 
 
 def normalize_button(name: str) -> str:

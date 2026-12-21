@@ -18,7 +18,6 @@ from pyatv.const import FeatureName, FeatureState, TouchAction
 from . import __version__, images, quicktime
 from .devtools import DevTools, DevToolsError
 from .remote import (
-    ACTION_BUTTONS,
     RemoteError,
     RemoteManager,
     device_summary,
@@ -26,6 +25,7 @@ from .remote import (
     normalize_action,
     normalize_button,
     playing_summary,
+    send_button,
 )
 
 log = logging.getLogger(__name__)
@@ -172,7 +172,7 @@ async def press(
 
     Buttons: up, down, left, right, select, menu (back), home (TV button), top_menu, play_pause, play, pause,
     stop, next, previous, skip_forward, skip_backward, volume_up, volume_down, channel_up, channel_down,
-    guide, control_center, screensaver, suspend (sleep), wakeup. `action` applies to the d-pad, select,
+    guide, control_center, screensaver, sleep (power off), wake (power on). `action` applies to the d-pad, select,
     menu and home (hold home = app switcher hint; hold select = context menu).
     """
     name = normalize_button(button)
@@ -180,13 +180,8 @@ async def press(
     if repeat < 1 or repeat > 50:
         raise ValueError("repeat must be between 1 and 50")
     atv = await remote.connect(device)
-    rc = atv.remote_control
-    method = getattr(rc, name)
     for i in range(repeat):
-        if name in ACTION_BUTTONS:
-            await method(act)
-        else:
-            await method()
+        await send_button(atv, name, act)
         if i + 1 < repeat:
             await asyncio.sleep(delay)
     return f"Pressed {name}" + (f" ({action})" if action != "single" else "") + (f" x{repeat}" if repeat > 1 else "")
@@ -200,17 +195,13 @@ async def press_sequence(buttons: list[str], delay: float = 0.35, device: Option
     if len(buttons) > 100:
         raise ValueError("at most 100 buttons per call")
     atv = await remote.connect(device)
-    rc = atv.remote_control
-    done = []
-    for i, b in enumerate(buttons):
+    steps = []
+    for b in buttons:
         bname, _, act_s = b.partition(":")
-        name = normalize_button(bname)
-        act = normalize_action(act_s or "single")
-        method = getattr(rc, name)
-        if name in ACTION_BUTTONS:
-            await method(act)
-        else:
-            await method()
+        steps.append((b, normalize_button(bname), normalize_action(act_s or "single")))
+    done = []
+    for i, (b, name, act) in enumerate(steps):
+        await send_button(atv, name, act)
         done.append(b)
         if i + 1 < len(buttons):
             await asyncio.sleep(delay)

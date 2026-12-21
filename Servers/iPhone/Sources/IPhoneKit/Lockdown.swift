@@ -83,6 +83,8 @@ public final class Lockdown {
 
     static func hex(_ code: Int32) -> String { String(format: "0x%08x", UInt32(bitPattern: code)) }
 
+    private var keptList: CFArray?
+
     // Devices seen by the notification fallback.
     private static var seen: [OpaquePointer] = []
     private static let seenLock = NSLock()
@@ -91,6 +93,7 @@ public final class Lockdown {
     func devices() -> [(String, OpaquePointer)] {
         var raw: [OpaquePointer] = []
         if let createList, let list = createList()?.takeRetainedValue() {
+            keptList = list  // the devices stay valid while their list is alive
             for i in 0..<CFArrayGetCount(list) {
                 if let p = CFArrayGetValueAtIndex(list, i) { raw.append(OpaquePointer(p)) }
             }

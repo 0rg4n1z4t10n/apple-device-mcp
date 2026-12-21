@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreML
 import Foundation
 import MCPKit
 import Vision

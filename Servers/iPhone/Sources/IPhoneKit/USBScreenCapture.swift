@@ -48,11 +48,38 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
         return devices.count == 1 ? devices[0] : nil
     }
 
+    private static var askTimedOut = false
+
+    /// Asks for Camera permission, giving up after `timeout`: with no one at the Mac (or no
+    /// window to show the prompt in) the request never returns.
+    static func requestAccess(timeout: TimeInterval) async -> Bool? {
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func run(_ f: () -> Void) {
+                lock.lock(); defer { lock.unlock() }
+                if done { return }
+                done = true
+                f()
+            }
+        }
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool?, Never>) in
+            let once = Once()
+            AVCaptureDevice.requestAccess(for: .video) { granted in once.run { c.resume(returning: granted) } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { once.run { c.resume(returning: nil) } }
+        }
+    }
+
     static func ensureCameraAccess() async throws {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: return
         case .notDetermined:
-            if await AVCaptureDevice.requestAccess(for: .video) { return }
+            if askTimedOut { break }
+            switch await requestAccess(timeout: 30) {
+            case .some(true): return
+            case .some(false): break
+            case .none: askTimedOut = true
+            }
         default: break
         }
         throw ToolError("""

@@ -1,0 +1,88 @@
+# Research only: maps every devicectl command and the CoreDevice actions,
+# features and device services behind it, and inspects Xcode's developer disk
+# images (device-side daemons). Owned by the research thread. Output goes to the
+# job log.
+name: research-devicectl
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/research-devicectl.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  map:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - name: Map devicectl
+        shell: bash
+        run: |
+          set +e
+          h() { echo; echo "===== $* ====="; }
+          sw_vers; xcodebuild -version; xcrun devicectl --version
+          walk() { # recursive help: walk <depth> <words...>
+            local d=$1; shift
+            local out; out=$(xcrun devicectl help "$@" 2>&1)
+            h "devicectl $*"
+            echo "$out" | grep -v -E '^\s*(-v, --verbose|-q, --quiet|-t, --timeout|-j, --json-output|-l, --log-output|--omit-deprecated)' | sed -n '1,120p'
+            [ "$d" -ge 4 ] && return
+            echo "$out" | awk '/^SUBCOMMANDS:/{f=1;next} f&&/^  See/{f=0} f&&/^  [a-z]/{print $1}' | while read -r s; do walk $((d+1)) "$@" "$s"; done
+          }
+          walk 0
+          h "devicectl list devices (no devices)"; xcrun devicectl list devices --json-output - 2>&1 | head -40
+      - name: CoreDevice actions, features, services
+        shell: bash
+        run: |
+          set +e
+          h() { echo; echo "===== $* ====="; }
+          XC="$(xcode-select -p)/.."
+          DC="$(xcrun -f devicectl)"
+          BINS="$DC /Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/CoreDevice /Library/Developer/PrivateFrameworks/CoreDeviceUtilities.framework/Versions/A/CoreDeviceUtilities"
+          for b in $BINS; do
+            h "strings $b"
+            strings -a "$b" | grep -Eo 'com\.apple\.coredevice\.(action|feature)\.[A-Za-z0-9_.-]+' | sort -u
+            h "service names in $b"
+            strings -a "$b" | grep -Eo 'com\.apple\.(coredevice|dt|instruments|mobile|remote|amfi|accessibility|internal)[A-Za-z0-9_.-]*(service|Service|shim|remote|proxy|Proxy|d)\b' | sort -u | head -150
+          done
+          h "Swift types: actions and features (CoreDevice)"
+          nm -gU /Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/CoreDevice 2>/dev/null | awk '{print $3}' | xcrun swift-demangle --simplified 2>/dev/null | grep -Eo 'CoreDevice\.[A-Za-z]+(Action|Feature|Request|Response|Service)[A-Za-z]*' | sort -u | head -400
+          h "Swift types in devicectl"
+          nm -m "$DC" 2>/dev/null | grep -o '_\$s[^ ]*' | xcrun swift-demangle --simplified 2>/dev/null | grep -Eo '[A-Za-z]+(Command|Action)[A-Za-z]*' | sort -u | head -200
+      - name: Developer disk images (device side)
+        shell: bash
+        run: |
+          set +e
+          h() { echo; echo "===== $* ====="; }
+          XC="$(xcode-select -p)/.."
+          h "DDI candidates"
+          find "$XC/Contents" /Library/Developer -maxdepth 7 \( -iname '*.dmg' -o -iname 'BuildManifest.plist' -o -iname '*.trustcache' \) 2>/dev/null | grep -i -E 'ddi|disk|image|Personalized|cryptex' | head -40
+          i=0
+          for dmg in $(find "$XC/Contents" /Library/Developer -maxdepth 7 -iname '*.dmg' 2>/dev/null | grep -i -E 'ddi|DeveloperDiskImage|Personalized' | head -6); do
+            i=$((i+1)); mp="/tmp/ddi$i"; mkdir -p "$mp"
+            h "mount $dmg"
+            hdiutil attach -nobrowse -readonly -noverify -mountpoint "$mp" "$dmg" 2>&1 | tail -2
+            [ -d "$mp" ] || continue
+            find "$mp" -maxdepth 3 | head -30
+            h "launchd plists in $dmg"
+            for p in $(find "$mp" -path '*LaunchDaemons*' -name '*.plist' 2>/dev/null); do
+              echo "-- $p"; plutil -p "$p" 2>/dev/null | grep -E '"Label"|"Program"|ProgramArguments|=> "/|com\.apple\.[A-Za-z0-9._-]+" =>|RemoteServices|UsesRemoteXPC|Features' | head -25
+            done
+            h "binaries in $dmg"
+            find "$mp" -type f -perm -u+x 2>/dev/null | grep -v -E '\.(plist|strings|png)$' | head -120
+            for b in $(find "$mp" -type f -perm -u+x \( -name 'dtuhidd' -o -name 'dtremotedisplayd' -o -name 'dtscreencaptured' -o -name 'DTServiceHub' -o -name 'testmanagerd' -o -name 'dtpasteboardd' -o -name '*hid*' \) 2>/dev/null | head -12); do
+              h "entitlements $b"; codesign -d --entitlements - "$b" 2>/dev/null | strings | grep -E 'com\.|keychain' | head -60
+              h "strings of interest $b"; strings -a "$b" | grep -E -i 'unsupported|requires|minimum|version|indigo|digitizer|universalhid|mediastream|externalAccessory|eventSource|9021|9022|featureIdentifier|messageType|com\.apple\.coredevice\.[a-z]' | sort -u | head -120
+            done
+            h "DTServiceHub DTX channel names in $dmg"
+            for b in $(find "$mp" -type f -name 'DTServiceHub' 2>/dev/null; find "$mp" -type d -name '*.dtservicehub' 2>/dev/null); do strings -a "$b" 2>/dev/null | grep -Eo 'com\.apple\.(instruments|dt|xcode|accessibility)\.[A-Za-z0-9_.-]+' | sort -u | head -150; done
+            find "$mp" -name '*.dtservicehub' -maxdepth 6 2>/dev/null | head -40
+            hdiutil detach "$mp" -force >/dev/null 2>&1
+          done

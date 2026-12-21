@@ -51,7 +51,14 @@ jobs:
   release:
     name: Publish release
     needs: [version, appletv, iphone]
-    if: github.ref == 'refs/heads/main'
+    # Each server's own build must pass; a server's extra test jobs that its release files
+    # don't depend on (like the iPhone simulator test) don't hold the release back.
+    # The download steps below fail if a server produced no release files.
+    if: >-
+      always() && github.ref == 'refs/heads/main'
+      && needs.version.result == 'success'
+      && needs.appletv.result == 'success'
+      && needs.iphone.result != 'cancelled'
     runs-on: ubuntu-latest
     permissions:
       contents: write

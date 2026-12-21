@@ -3,6 +3,10 @@ import Foundation
 import MCPKit
 
 public struct ServerConfig {
+    /// auto: Device Hub's CoreDevice input service when available, else WebDriverAgent.
+    public enum Backend: String { case auto, coredevice, wda }
+
+    public var backend: Backend = .auto
     /// WebDriverAgent address. When nil it is found through Xcode's device tunnel.
     public var wdaURL: URL?
     public var wdaBundleId: String?
@@ -11,6 +15,15 @@ public struct ServerConfig {
     public var maxDimension: Double = 1568
 
     public init() {}
+
+    public static func parseBackend(_ s: String) -> Backend? {
+        switch s.lowercased() {
+        case "auto": return .auto
+        case "coredevice", "devicehub", "device-hub", "hid": return .coredevice
+        case "wda", "webdriveragent", "xctest": return .wda
+        default: return nil
+        }
+    }
 
     public static func parseURL(_ s: String) -> URL? {
         let t = s.trimmingCharacters(in: .whitespaces)
@@ -21,6 +34,7 @@ public struct ServerConfig {
     /// Reads IPHONE_MCP_* environment variables.
     public static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> ServerConfig {
         var c = ServerConfig()
+        if let b = env["IPHONE_MCP_BACKEND"].flatMap(parseBackend) { c.backend = b }
         if let u = env["IPHONE_MCP_WDA_URL"].flatMap(parseURL) { c.wdaURL = u }
         if let b = env["IPHONE_MCP_WDA_BUNDLE_ID"], !b.isEmpty { c.wdaBundleId = b }
         if let d = env["IPHONE_MCP_DEVICE"], !d.isEmpty { c.defaultDevice = d }
@@ -49,11 +63,18 @@ public final class IPhoneTools: ToolProvider {
             return
         }
         let locator = WDALocator(devicectl: devicectl, device: config.defaultDevice, bundleId: config.wdaBundleId)
-        self.driver = NativeDriver(locator: locator, explicitURL: config.wdaURL)
+        let wda = config.backend == .coredevice ? nil : NativeDriver(locator: locator, explicitURL: config.wdaURL)
+        let coreDevice = config.backend == .wda ? nil : CoreDeviceDriver(devicectl: devicectl, device: config.defaultDevice)
+        self.driver = SmartDriver(coreDevice: coreDevice, wda: wda)
     }
 
     /// The driver actually in use (resolving the automatic choice).
     func activeDriver() async throws -> PhoneDriver {
+        if let s = driver as? SmartDriver {
+            let chosen = try await s.resolve()
+            if let n = chosen as? NativeDriver { return try await n.resolve() }
+            return chosen
+        }
         if let n = driver as? NativeDriver { return try await n.resolve() }
         return driver
     }
@@ -291,15 +312,19 @@ public final class IPhoneTools: ToolProvider {
             case "iphone_press_button":
                 let name = try args.requireString("button")
                 guard let b = HardwareButton.parse(name) else { throw ToolError("button must be home, volume_up or volume_down.") }
-                try await native().pressButton(b)
+                try await control(ButtonControl.self).pressButton(b)
                 return .text("Pressed \(b.rawValue).")
             case "iphone_lock":
                 let locked = try args.bool("locked") ?? true
-                try await native().setLocked(locked)
+                let c = try await control(ButtonControl.self)
+                try await c.setLocked(locked)
+                if c is CoreDeviceDriver {
+                    return .text("Pressed the side button, which locks a lit screen and wakes a dark one.")
+                }
                 return .text(locked ? "Locked the iPhone." : "Woke the iPhone.")
             case "iphone_close_app": return try await closeApp(args)
             case "iphone_active_app":
-                return .text(JSONValue.object(try await native().activeApp()).jsonString())
+                return .text(JSONValue.object(try await control(AppControl.self).activeApp()).jsonString())
             case "iphone_wait":
                 let s = min(max(try args.requireDouble("seconds"), 0), 30)
                 try await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000))
@@ -483,8 +508,7 @@ public final class IPhoneTools: ToolProvider {
         }
         guard let name, !name.isEmpty else { throw ToolError("Pass 'name' or 'bundle_id'.") }
 
-        if try await activeDriver() is WDADriver,
-           let d = try? devicectl.resolve(device),
+        if let d = try? devicectl.resolve(device),
            let apps = try? devicectl.listApps(device: d),
            let app = DevicectlParser.findApp(apps, query: name) {
             _ = try await driver.launch(bundleId: app.bundleIdentifier)
@@ -518,11 +542,24 @@ public final class IPhoneTools: ToolProvider {
 
     // MARK: Native (XCTest) tools
 
+    /// The element tree and alerts come from XCTest (WebDriverAgent), also when touches go
+    /// through CoreDevice.
     func native() async throws -> NativeControl {
-        guard let n = try await activeDriver() as? NativeControl else {
-            throw ToolError("WebDriverAgent isn't connected.")
+        if let n = try await activeDriver() as? NativeControl { return n }
+        if let s = driver as? SmartDriver {
+            do {
+                return try await s.xctest()
+            } catch {
+                throw ToolError("The on-screen element tree and alerts need WebDriverAgent, which isn't available (\(error)). Use iphone_read_screen and iphone_tap_text, which read the screen with OCR.")
+            }
         }
-        return n
+        throw ToolError("WebDriverAgent isn't connected.")
+    }
+
+    func control<T>(_ type: T.Type) async throws -> T {
+        if let c = try await activeDriver() as? T { return c }
+        if let c = try await native() as? T { return c }
+        throw ToolError("The current backend can't do that.")
     }
 
     /// Screenshot pixels per device point.
@@ -585,7 +622,7 @@ public final class IPhoneTools: ToolProvider {
     }
 
     func closeApp(_ args: Args) async throws -> ToolResult {
-        let n = try await native()
+        let n = try await control(AppControl.self)
         var bundleId = try args.string("bundle_id")
         if bundleId == nil || bundleId!.isEmpty {
             guard let name = try args.string("name"), !name.isEmpty else { throw ToolError("Pass 'bundle_id' or 'name'.") }

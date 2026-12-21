@@ -123,16 +123,24 @@ extension WDASource {
     }
 }
 
-/// Native control that only XCTest-based backends offer.
-public protocol NativeControl: AnyObject {
+/// Hardware buttons and locking.
+public protocol ButtonControl: AnyObject {
+    func pressButton(_ button: HardwareButton) async throws
+    func setLocked(_ locked: Bool) async throws
+}
+
+/// Quitting apps and finding the frontmost one.
+public protocol AppControl: AnyObject {
+    func terminate(bundleId: String) async throws -> Bool
+    func activeApp() async throws -> [String: JSONValue]
+}
+
+/// The accessibility tree and alerts, which XCTest (WebDriverAgent) provides.
+public protocol NativeControl: ButtonControl, AppControl {
     func screenSize() async throws -> Size
     func uiTree() async throws -> [UIElement]
     func alert() async throws -> (text: String, buttons: [String])?
     func respondToAlert(accept: Bool, button: String?) async throws
-    func pressButton(_ button: HardwareButton) async throws
-    func setLocked(_ locked: Bool) async throws
-    func terminate(bundleId: String) async throws -> Bool
-    func activeApp() async throws -> [String: JSONValue]
 }
 
 public enum HardwareButton: String, CaseIterable, Sendable {

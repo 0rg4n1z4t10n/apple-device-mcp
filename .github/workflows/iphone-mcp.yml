@@ -181,6 +181,40 @@ jobs:
         if: failure()
         run: tail -n 80 "$RUNNER_TEMP/wda.log"
 
+  # Builds and tests on macOS 27 with Xcode 27, and checks the CoreDevice plumbing (Device Hub's
+  # input service) as far as a machine without a phone allows.
+  coredevice-xcode27:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: Servers/iPhone
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun devicectl --version || true
+
+      - name: Test
+        run: swift test
+
+      - name: Probe CoreDevice
+        run: |
+          swift build -c release
+          BIN="$(swift build -c release --show-bin-path)/iphone-mcp"
+          "$BIN" probe-coredevice
+          "$BIN" doctor || true
+
+      - name: devicectl commands the server uses
+        run: |
+          xcrun devicectl device capture screenshot --help | head -20
+          xcrun devicectl device pasteboard copy --help | head -20 || true
+          xcrun devicectl device info processes --help | head -10
+          xcrun devicectl device process terminate --help | head -10
+
   artifact:
     needs: [build, wda]
     if: always() && needs.build.result == 'success'

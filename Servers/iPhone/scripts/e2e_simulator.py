@@ -12,7 +12,7 @@ import sys
 import time
 
 binary, wda_url = sys.argv[1], sys.argv[2]
-proc = subprocess.Popen([binary, "--wda-url", wda_url], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+proc = subprocess.Popen([binary, "--backend", "wda", "--wda-url", wda_url], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=sys.stderr, text=True, bufsize=1)
 next_id = 0
 failures = []

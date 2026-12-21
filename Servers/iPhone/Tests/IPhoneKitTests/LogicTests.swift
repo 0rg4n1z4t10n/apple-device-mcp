@@ -1,4 +1,5 @@
 import XCTest
+import XPC
 @testable import IPhoneKit
 @testable import MCPKit
 
@@ -254,5 +255,86 @@ final class NativeUITests: XCTestCase {
         let b = Thumbnail(pixels: px)
         XCTAssertEqual(a.difference(to: b), 0.05, accuracy: 0.0001)
         XCTAssertEqual(a.difference(to: a), 0)
+    }
+}
+
+final class CoreDeviceWireTests: XCTestCase {
+    func testKeyboardReport() {
+        let r = CoreDeviceHIDWire.keyboardReport(pressed: [0x04, 0xE1], timestamp: 0x0102_0304_0506)
+        XCTAssertEqual(r.count, 39)
+        XCTAssertEqual(r[0], 1)
+        XCTAssertEqual(r[1], 0x10)            // usage 4: byte 1, bit 4
+        XCTAssertEqual(r[1 + 0xE1 / 8], 0x02) // usage 0xE1: byte 29, bit 1
+        XCTAssertEqual(Array(r[31..<37]), [0x06, 0x05, 0x04, 0x03, 0x02, 0x01])
+        XCTAssertEqual(Array(r[37...]), [0, 0])
+        XCTAssertEqual(CoreDeviceHIDWire.keyboardReport(pressed: [], timestamp: 0).filter { $0 != 0 }, [1])
+    }
+
+    func testMessages() {
+        let tap = CoreDeviceHIDWire.digitizer(x: 1.2, y: 0.25, event: .start)
+        XCTAssertEqual(tap["messageType"] as? String, "IndigoDigitizerEvent")
+        XCTAssertEqual(tap["featureIdentifier"] as? String, "com.apple.coredevice.feature.remote.hid.digitizer")
+        let payload = tap["payload"] as? [String: Any]
+        let point = payload?["pointOne"] as? [String: Double]
+        XCTAssertEqual(point?["x"], 1)
+        XCTAssertEqual(point?["y"], 0.25)
+        XCTAssertEqual(payload?["eventType"] as? UInt64, 0)
+
+        let home = CoreDeviceHIDWire.button(.home, state: .down)
+        let hp = home["payload"] as? [String: Any]
+        XCTAssertEqual(hp?["usagePage"] as? UInt64, 0x0C)
+        XCTAssertEqual(hp?["usageCode"] as? UInt64, 0x40)
+        XCTAssertEqual(hp?["state"] as? UInt64, 1)
+
+        let send = CoreDeviceHIDWire.uhidSend(report: [1, 2, 3], serviceID: 0x200)
+        let sp = (send["payload"] as? [String: Any])?["send"] as? [String: Any]
+        XCTAssertEqual(sp?["_0"] as? Data, Data([1, 2, 3]))
+        XCTAssertEqual(sp?["_1"] as? UInt64, 0x200)
+        XCTAssertEqual(send["messageType"] as? String, "Request")
+    }
+
+    func testXPCConversion() {
+        let o = XPCBuild.object(CoreDeviceHIDWire.uhidSend(report: [9, 1], serviceID: 0x101))
+        XCTAssertTrue(XPCBuild.isDictionary(o))
+        let payload = xpc_dictionary_get_dictionary(o, "payload")!
+        let send = xpc_dictionary_get_dictionary(payload, "send")!
+        XCTAssertEqual(xpc_dictionary_get_uint64(send, "_1"), 0x101)
+        var length = 0
+        let bytes = xpc_dictionary_get_data(send, "_0", &length)
+        XCTAssertEqual(length, 2)
+        XCTAssertEqual(bytes?.assumingMemoryBound(to: UInt8.self).pointee, 9)
+        XCTAssertEqual(String(cString: xpc_dictionary_get_string(o, "messageType")!), "Request")
+        XCTAssertFalse(xpc_dictionary_get_bool(o, "isBarrier"))
+    }
+
+    func testKeyboardMapping() {
+        XCTAssertTrue(HIDKeyboard.usage(for: "a")! == (0x04, false))
+        XCTAssertTrue(HIDKeyboard.usage(for: "Z")! == (0x1D, true))
+        XCTAssertTrue(HIDKeyboard.usage(for: "0")! == (0x27, false))
+        XCTAssertTrue(HIDKeyboard.usage(for: "?")! == (0x38, true))
+        XCTAssertNil(HIDKeyboard.usage(for: "é"))
+        XCTAssertEqual(HIDKeyboard.usage(for: NamedKey.return), 0x28)
+        XCTAssertEqual(HIDKeyboard.pressSequence(0x04, modifiers: []), [[0x04], []])
+        XCTAssertEqual(HIDKeyboard.pressSequence(0x19, modifiers: [0xE3]), [[0xE3], [0xE3, 0x19], [0xE3], []])
+        XCTAssertEqual(HIDKeyboard.modifierUsages([.command, .shift]), [0xE1, 0xE3])
+    }
+
+    func testProcessLookup() throws {
+        let apps = try DevicectlParser.appURLs(from: Data(#"{"result":{"apps":[{"bundleIdentifier":"com.example.A","url":"file:///private/var/containers/Bundle/Application/X/A.app/"}]}}"#.utf8))
+        let procs = try DevicectlParser.processes(from: Data(#"{"result":{"runningProcesses":[{"processIdentifier":7,"executable":"file:///var/containers/Bundle/Application/Y/B.app/B"},{"processIdentifier":42,"executable":"file:///private/var/containers/Bundle/Application/X/A.app/A"}]}}"#.utf8))
+        XCTAssertEqual(DevicectlParser.pid(of: apps["com.example.A"]!, in: procs), 42)
+        XCTAssertNil(DevicectlParser.pid(of: "file:///var/containers/Bundle/Application/Z/C.app/", in: procs))
+    }
+
+    func testBackendParsing() {
+        XCTAssertEqual(ServerConfig.parseBackend("devicehub"), .coredevice)
+        XCTAssertEqual(ServerConfig.parseBackend("WDA"), .wda)
+        XCTAssertEqual(ServerConfig.fromEnvironment([:]).backend, .auto)
+        XCTAssertNil(ServerConfig.parseBackend("mirroring"))
+    }
+
+    func testFrameworkProbeDoesNotCrash() {
+        // On Xcode 26 runners this is false; on Xcode 27 it should load.
+        print("CoreDevice usable here: \(CoreDeviceDriver.frameworkAvailable)")
     }
 }

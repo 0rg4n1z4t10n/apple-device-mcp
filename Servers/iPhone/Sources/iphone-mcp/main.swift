@@ -4,7 +4,8 @@ import MCPKit
 
 let usage = """
 iphone-mcp \(Version.current): an MCP server that sees and controls your iPhone natively, through
-Apple's XCTest UI automation (WebDriverAgent) over Xcode's device connection.
+the CoreDevice developer services that Xcode 27's Device Hub uses (nothing installed on the phone),
+or Apple's XCTest UI automation (WebDriverAgent) on older setups.
 
 Usage:
   iphone-mcp                     Run the MCP server on stdio (what Claude Code starts).
@@ -13,6 +14,8 @@ Usage:
   iphone-mcp --help
 
 Options (or environment variables):
+  --backend auto|coredevice|wda  IPHONE_MCP_BACKEND        (default: auto = CoreDevice when the
+                                                            Mac and phone offer it, else WebDriverAgent)
   --device NAME_OR_ID            IPHONE_MCP_DEVICE         devicectl device (default: the only iPhone)
   --wda-url URL                  IPHONE_MCP_WDA_URL        (default: found through Xcode's tunnel)
                                  IPHONE_MCP_WDA_BUNDLE_ID  (default: any *WebDriverAgentRunner*.xctrunner)
@@ -48,6 +51,15 @@ while !argv.isEmpty {
         exit(0)
     case "doctor":
         command = "doctor"
+    case "probe-coredevice":
+        command = "probe"
+    case "--backend":
+        let b = value()
+        guard let backend = ServerConfig.parseBackend(b) else {
+            printErr("--backend must be auto, coredevice or wda.")
+            exit(64)
+        }
+        config.backend = backend
     case "--wda-url":
         let u = value()
         guard let url = ServerConfig.parseURL(u) else {
@@ -72,6 +84,22 @@ while !argv.isEmpty {
 let tools = IPhoneTools(config: config)
 
 switch command {
+case "probe":
+    // Checks the CoreDevice plumbing without a phone: loads Xcode's private functions and asks
+    // CoreDeviceService for an input socket to a device that doesn't exist.
+    print("CoreDevice framework usable: \(CoreDeviceDriver.frameworkAvailable)")
+    guard CoreDeviceDriver.frameworkAvailable else { exit(2) }
+    do {
+        _ = try CoreDeviceHIDSocket(deviceIdentifier: UUID().uuidString, feature: CoreDeviceHIDWire.digitizerFeature)
+        print("Unexpected: a socket opened for a made-up device.")
+        exit(1)
+    } catch let e as CoreDeviceServiceError {
+        print("CoreDeviceService answered: \(e)")
+        exit(0)
+    } catch {
+        print("CoreDeviceService did not answer properly: \(error)")
+        exit(3)
+    }
 case "doctor":
     print("iphone-mcp \(Version.current)")
     let result = await tools.call(name: "iphone_status", arguments: [:])

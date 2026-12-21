@@ -142,3 +142,83 @@ public final class NativeDriver: PhoneDriver {
     public func controlCenter() async throws { try await with { try await $0.controlCenter() } }
     public func launch(bundleId: String) async throws -> Bool { try await with { try await $0.launch(bundleId: bundleId) } }
 }
+
+/// Picks how to control the phone on first use: Device Hub's CoreDevice input service when this
+/// Mac and phone offer it (nothing on the phone), otherwise WebDriverAgent (XCTest).
+public final class SmartDriver: PhoneDriver {
+    public var name: String { chosen?.name ?? "auto" }
+    let coreDevice: CoreDeviceDriver?
+    let wda: NativeDriver?
+    private(set) var chosen: PhoneDriver?
+    private(set) var choiceNote: String?
+
+    public init(coreDevice: CoreDeviceDriver?, wda: NativeDriver?) {
+        self.coreDevice = coreDevice
+        self.wda = wda
+    }
+
+    public func resolve() async throws -> PhoneDriver {
+        if let chosen { return chosen }
+        var reasons: [String] = []
+        if let cd = coreDevice {
+            if CoreDeviceDriver.frameworkAvailable {
+                do {
+                    _ = try cd.socket(CoreDeviceHIDWire.digitizerFeature)
+                    chosen = cd
+                    choiceNote = "Using Device Hub's input service over CoreDevice."
+                    return cd
+                } catch {
+                    reasons.append("Device Hub input service: \(error)")
+                }
+            } else {
+                reasons.append("Device Hub input service: Xcode 27's CoreDevice framework isn't installed on this Mac.")
+            }
+        }
+        if let w = wda {
+            do {
+                _ = try await w.resolve()
+                chosen = w
+                choiceNote = "Using WebDriverAgent (XCTest)." + (reasons.isEmpty ? "" : " " + reasons.joined(separator: " "))
+                return w
+            } catch {
+                reasons.append("WebDriverAgent: \(error)")
+            }
+        }
+        throw ToolError("Can't control the iPhone. " + reasons.joined(separator: " "))
+    }
+
+    /// The XCTest connection, for the element tree and alerts, even when touches use CoreDevice.
+    public func xctest() async throws -> WDADriver {
+        guard let wda else { throw ToolError("WebDriverAgent is turned off (--backend coredevice).") }
+        guard let d = try await wda.resolve() as? WDADriver else { throw ToolError("WebDriverAgent isn't connected.") }
+        return d
+    }
+
+    func with<T>(_ op: (PhoneDriver) async throws -> T) async throws -> T {
+        try await op(try await resolve())
+    }
+
+    public func status() async -> [String: JSONValue] {
+        do {
+            var s = try await resolve().status()
+            if let choiceNote { s["choice"] = .string(choiceNote) }
+            return s
+        } catch {
+            return ["backend": "none", "error": .string(String(describing: error))]
+        }
+    }
+
+    public func capture() async throws -> Capture { try await with { try await $0.capture() } }
+    public func tap(at p: Point, count: Int) async throws { try await with { try await $0.tap(at: p, count: count) } }
+    public func longPress(at p: Point, duration: Double) async throws { try await with { try await $0.longPress(at: p, duration: duration) } }
+    public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
+        try await with { try await $0.drag(from: a, to: b, duration: duration, hold: hold) }
+    }
+    public func typeText(_ text: String) async throws { try await with { try await $0.typeText(text) } }
+    public func press(_ key: NamedKey, modifiers: Modifiers) async throws { try await with { try await $0.press(key, modifiers: modifiers) } }
+    public func goHome() async throws { try await with { try await $0.goHome() } }
+    public func appSwitcher() async throws { try await with { try await $0.appSwitcher() } }
+    public func spotlight() async throws { try await with { try await $0.spotlight() } }
+    public func controlCenter() async throws { try await with { try await $0.controlCenter() } }
+    public func launch(bundleId: String) async throws -> Bool { try await with { try await $0.launch(bundleId: bundleId) } }
+}

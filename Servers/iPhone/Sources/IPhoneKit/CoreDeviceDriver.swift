@@ -1,0 +1,237 @@
+import CoreGraphics
+import Foundation
+import MCPKit
+
+/// Controls the phone the way Xcode 27's Device Hub does: touch, button and keyboard events go
+/// to the phone's own HID daemon over CoreDevice's developer connection, screenshots come from
+/// `devicectl device capture screenshot`, and apps launch through `devicectl`. Nothing is
+/// installed on the phone. Needs Xcode 27 on the Mac and, on the phone, Developer Mode and the
+/// Xcode 27 Developer Disk Image (iOS 27; iOS 26.6 works for touch and keys).
+public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
+    public let name = "coredevice"
+    let devicectl: Devicectl
+    let deviceQuery: String?
+    private var device: DeviceInfo?
+    private var sockets: [String: CoreDeviceHIDSocket] = [:]
+
+    public init(devicectl: Devicectl, device: String?) {
+        self.devicectl = devicectl
+        self.deviceQuery = device
+    }
+
+    public static var frameworkAvailable: Bool { CoreDevicePrivateAPI.shared != nil }
+
+    func resolveDevice() throws -> DeviceInfo {
+        if let device { return device }
+        let d = try devicectl.resolve(deviceQuery)
+        device = d
+        return d
+    }
+
+    /// Opens (or reuses) the socket for one HID feature, waking the tunnel once if it's idle.
+    func socket(_ feature: String) throws -> CoreDeviceHIDSocket {
+        if let s = sockets[feature], !s.isBroken { return s }
+        sockets[feature] = nil
+        let d = try resolveDevice()
+        let s: CoreDeviceHIDSocket
+        do {
+            s = try CoreDeviceHIDSocket(deviceIdentifier: d.identifier, feature: feature)
+        } catch let e as CoreDeviceServiceError where e.tunnelNotConnected {
+            devicectl.warmUp(device: d)
+            do {
+                s = try CoreDeviceHIDSocket(deviceIdentifier: d.identifier, feature: feature)
+            } catch let e as CoreDeviceServiceError {
+                throw Self.explain(e, device: d)
+            }
+        } catch let e as CoreDeviceServiceError {
+            throw Self.explain(e, device: d)
+        }
+        sockets[feature] = s
+        return s
+    }
+
+    static func explain(_ e: CoreDeviceServiceError, device: DeviceInfo) -> ToolError {
+        if e.tunnelNotConnected {
+            return ToolError("\(device.name) isn't connected to this Mac right now. Unlock it and keep it on USB or the same Wi-Fi. (\(e))")
+        }
+        if e.unsupported {
+            return ToolError("\(device.name) doesn't offer Device Hub's input service. It needs Developer Mode on and the Xcode 27 Developer Disk Image (iOS 27; Xcode mounts it the first time it connects). (\(e))")
+        }
+        return ToolError("CoreDevice refused the input connection to \(device.name): \(e)")
+    }
+
+    func send(_ feature: String, _ message: [String: Any]) throws {
+        do {
+            try socket(feature).send(message)
+        } catch {
+            // One reconnect: the socket drops when the phone locks or the tunnel idles out.
+            sockets[feature]?.close()
+            sockets[feature] = nil
+            try socket(feature).send(message)
+        }
+    }
+
+    func pause(_ s: Double) async throws {
+        try await Task.sleep(nanoseconds: UInt64(max(0, s) * 1_000_000_000))
+    }
+
+    func digitizer(_ p: Point, _ e: CoreDeviceHIDWire.DigitizerEvent, edge: UInt64 = 0) throws {
+        var m = CoreDeviceHIDWire.digitizer(x: p.x, y: p.y, event: e)
+        if edge != 0, var payload = m["payload"] as? [String: Any] {
+            payload["edge"] = edge
+            m["payload"] = payload
+        }
+        try send(CoreDeviceHIDWire.digitizerFeature, m)
+    }
+
+    func click(_ b: CoreDeviceHIDWire.Button) async throws {
+        try send(CoreDeviceHIDWire.buttonFeature, CoreDeviceHIDWire.button(b, state: .down))
+        try await pause(b.hold)
+        try send(CoreDeviceHIDWire.buttonFeature, CoreDeviceHIDWire.button(b, state: .up))
+        try await pause(0.15)
+    }
+
+    func keyboard(_ pressed: [UInt8]) throws {
+        try send(CoreDeviceHIDWire.universalFeature,
+                 CoreDeviceHIDWire.uhidSend(report: CoreDeviceHIDWire.keyboardReport(pressed: pressed),
+                                            serviceID: CoreDeviceHIDWire.keyboardServiceID))
+    }
+
+    func keyPress(_ usage: UInt8, modifiers: [UInt8]) async throws {
+        for state in HIDKeyboard.pressSequence(usage, modifiers: modifiers) {
+            try keyboard(state)
+            try await pause(0.03)
+        }
+    }
+
+    // MARK: PhoneDriver
+
+    public func status() async -> [String: JSONValue] {
+        var s: [String: JSONValue] = ["backend": .string(name), "coreDeviceFramework": .bool(Self.frameworkAvailable)]
+        do {
+            let d = try resolveDevice()
+            s["device"] = d.json
+            _ = try socket(CoreDeviceHIDWire.digitizerFeature)
+            s["inputService"] = "connected"
+        } catch {
+            s["inputService"] = .string(String(describing: error))
+        }
+        return s
+    }
+
+    public func capture() async throws -> Capture {
+        let d = try resolveDevice()
+        let data: Data
+        do {
+            data = try devicectl.screenshot(device: d)
+        } catch {
+            devicectl.warmUp(device: d)
+            data = try devicectl.screenshot(device: d)
+        }
+        let image = try ImageCodec.decode(data)
+        // devicectl returns device pixels; iPhones are 3x (2x for older and smaller models).
+        let scale: Double = image.width >= 1000 || image.height >= 2000 ? 3 : 2
+        return Capture(image: image, size: Size(width: Double(image.width) / scale, height: Double(image.height) / scale))
+    }
+
+    public func tap(at p: Point, count: Int) async throws {
+        for i in 0..<max(1, count) {
+            if i > 0 { try await pause(0.06) }
+            try digitizer(p, .start)
+            try await pause(0.06)
+            try digitizer(p, .end)
+        }
+        try await pause(0.2)
+    }
+
+    public func longPress(at p: Point, duration: Double) async throws {
+        try digitizer(p, .start)
+        try await pause(duration)
+        try digitizer(p, .end)
+        try await pause(0.2)
+    }
+
+    public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
+        try await gesture(from: a, to: b, duration: duration, hold: hold, edge: 0)
+    }
+
+    func gesture(from a: Point, to b: Point, duration: Double, hold: Double, edge: UInt64) async throws {
+        let steps = max(8, Int(duration * 60))
+        try digitizer(a, .start, edge: edge)
+        try await pause(max(0.01, hold))
+        for p in CoordinateMapper.path(from: a, to: b, steps: steps).dropFirst() {
+            try digitizer(p, .move, edge: edge)
+            try await pause(duration / Double(steps))
+        }
+        try digitizer(b, .end, edge: edge)
+        try await pause(0.25)
+    }
+
+    public func typeText(_ text: String) async throws {
+        let strokes = text.map { HIDKeyboard.usage(for: $0) }
+        if strokes.allSatisfy({ $0 != nil }) {
+            for case let (usage, shift)? in strokes {
+                try await keyPress(usage, modifiers: shift ? [HIDKeyboard.leftShift] : [])
+            }
+            return
+        }
+        // Characters a US keyboard can't type go through the phone's clipboard and Command-V.
+        let d = try resolveDevice()
+        try devicectl.copyToPasteboard(text, device: d)
+        try await pause(0.2)
+        try await keyPress(0x19, modifiers: [HIDKeyboard.leftCommand])
+    }
+
+    public func press(_ key: NamedKey, modifiers: Modifiers) async throws {
+        try await keyPress(HIDKeyboard.usage(for: key), modifiers: HIDKeyboard.modifierUsages(modifiers))
+    }
+
+    public func goHome() async throws { try await click(.home) }
+
+    public func appSwitcher() async throws {
+        try await click(.appSwitcher)
+        try await pause(0.4)
+    }
+
+    public func spotlight() async throws {
+        try await goHome()
+        try await pause(0.5)
+        try await drag(from: Point(x: 0.5, y: 0.35), to: Point(x: 0.5, y: 0.6), duration: 0.3, hold: 0.02)
+        try await pause(0.4)
+    }
+
+    public func controlCenter() async throws {
+        // A swipe down from the top-right edge (edge 1 = top).
+        try await gesture(from: Point(x: 0.9, y: 0.0), to: Point(x: 0.9, y: 0.5), duration: 0.35, hold: 0.02, edge: 1)
+        try await pause(0.4)
+    }
+
+    public func launch(bundleId: String) async throws -> Bool {
+        let d = try resolveDevice()
+        try devicectl.launch(bundleId: bundleId, device: d, terminateExisting: false)
+        return true
+    }
+
+    // MARK: ButtonControl, AppControl
+
+    public func pressButton(_ button: HardwareButton) async throws {
+        switch button {
+        case .home: try await click(.home)
+        case .volumeUp: try await click(.volumeUp)
+        case .volumeDown: try await click(.volumeDown)
+        }
+    }
+
+    /// The side button toggles; there is no separate lock and wake.
+    public func setLocked(_ locked: Bool) async throws {
+        try await click(.side)
+    }
+
+    public func terminate(bundleId: String) async throws -> Bool {
+        try devicectl.terminate(bundleId: bundleId, device: try resolveDevice())
+    }
+
+    public func activeApp() async throws -> [String: JSONValue] {
+        throw ToolError("The frontmost app isn't available through CoreDevice; take a screenshot instead.")
+    }
+}

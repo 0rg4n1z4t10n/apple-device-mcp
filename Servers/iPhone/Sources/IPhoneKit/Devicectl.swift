@@ -129,23 +129,39 @@ public enum DevicectlParser {
 /// Runs a command and captures its output.
 public protocol CommandRunner {
     func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (status: Int32, stdout: String, stderr: String)
+    func run(_ executable: String, _ arguments: [String], timeout: TimeInterval, input: Data?) throws -> (status: Int32, stdout: String, stderr: String)
+}
+
+public extension CommandRunner {
+    func run(_ executable: String, _ arguments: [String], timeout: TimeInterval, input: Data?) throws -> (status: Int32, stdout: String, stderr: String) {
+        try run(executable, arguments, timeout: timeout)
+    }
 }
 
 public struct ProcessRunner: CommandRunner {
     public init() {}
 
     public func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (status: Int32, stdout: String, stderr: String) {
+        try run(executable, arguments, timeout: timeout, input: nil)
+    }
+
+    public func run(_ executable: String, _ arguments: [String], timeout: TimeInterval, input: Data?) throws -> (status: Int32, stdout: String, stderr: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = arguments
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err
-        p.standardInput = FileHandle.nullDevice
+        let stdinPipe = input.map { _ in Pipe() }
+        p.standardInput = stdinPipe ?? FileHandle.nullDevice
         do {
             try p.run()
         } catch {
             throw ToolError("Couldn't run \(executable): \(error.localizedDescription)")
+        }
+        if let input, let stdinPipe {
+            stdinPipe.fileHandleForWriting.write(input)
+            try? stdinPipe.fileHandleForWriting.close()
         }
         // Drain pipes while waiting so a chatty process can't block on a full pipe.
         var outData = Data(), errData = Data()
@@ -186,6 +202,14 @@ public final class Devicectl {
         self.xcrun = xcrun
     }
 
+    private func runPlain(_ args: [String], timeout: TimeInterval = 60, input: Data? = nil) throws {
+        let r = try runner.run(xcrun, ["devicectl"] + args, timeout: timeout, input: input)
+        if r.status != 0 {
+            let detail = (r.stderr.isEmpty ? r.stdout : r.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ToolError("devicectl \(args.prefix(3).joined(separator: " ")) failed: \(detail.prefix(800))")
+        }
+    }
+
     private func runJSON(_ args: [String], timeout: TimeInterval = 60) throws -> Data {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("iphone-mcp-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -223,5 +247,73 @@ public final class Devicectl {
         if terminateExisting { args.append("--terminate-existing") }
         args.append(bundleId)
         _ = try runJSON(args)
+    }
+
+    /// Wakes the CoreDevice tunnel, which drops when the phone has been idle.
+    public func warmUp(device: DeviceInfo) {
+        _ = try? runJSON(["device", "info", "details", "--device", device.identifier], timeout: 30)
+    }
+
+    /// `devicectl device capture screenshot` (Xcode 27 and later). Returns PNG data.
+    public func screenshot(device: DeviceInfo) throws -> Data {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("iphone-mcp-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        do {
+            try runPlain(["device", "capture", "screenshot", "--device", device.identifier, "--destination", tmp.path], timeout: 30)
+        } catch let e as ToolError {
+            if e.message.contains("capture") && (e.message.contains("Unknown") || e.message.contains("unknown") || e.message.contains("Unexpected")) {
+                throw ToolError("This Xcode's devicectl can't take screenshots; Xcode 27 or later is needed.")
+            }
+            throw e
+        }
+        guard let data = try? Data(contentsOf: tmp), !data.isEmpty else { throw ToolError("devicectl saved no screenshot.") }
+        return data
+    }
+
+    /// Puts text on the phone's clipboard.
+    public func copyToPasteboard(_ text: String, device: DeviceInfo) throws {
+        try runPlain(["device", "pasteboard", "copy", "--device", device.identifier, "--timeout", "30"], timeout: 40, input: Data(text.utf8))
+    }
+
+    /// Quits a running app by bundle id. Returns false if it wasn't running.
+    public func terminate(bundleId: String, device: DeviceInfo) throws -> Bool {
+        let apps = try DevicectlParser.appURLs(from: runJSON(["device", "info", "apps", "--device", device.identifier]))
+        guard let appURL = apps[bundleId] else { throw ToolError("\(bundleId) isn't installed on \(device.name).") }
+        let processes = try DevicectlParser.processes(from: runJSON(["device", "info", "processes", "--device", device.identifier]))
+        guard let pid = DevicectlParser.pid(of: appURL, in: processes) else { return false }
+        try runPlain(["device", "process", "terminate", "--device", device.identifier, "--pid", String(pid)])
+        return true
+    }
+}
+
+extension DevicectlParser {
+    /// bundle id -> app bundle URL, from `device info apps`.
+    public static func appURLs(from data: Data) throws -> [String: String] {
+        let root = try JSONValue.parse(data)
+        var out: [String: String] = [:]
+        for a in root["result"]?["apps"]?.arrayValue ?? [] {
+            if let b = a["bundleIdentifier"]?.stringValue, let u = a["url"]?.stringValue { out[b] = u }
+        }
+        return out
+    }
+
+    /// (pid, executable URL) pairs, from `device info processes`.
+    public static func processes(from data: Data) throws -> [(pid: Int, executable: String)] {
+        let root = try JSONValue.parse(data)
+        return (root["result"]?["runningProcesses"]?.arrayValue ?? []).compactMap { p in
+            guard let pid = p["processIdentifier"]?.intValue, let exe = p["executable"]?.stringValue else { return nil }
+            return (pid, exe)
+        }
+    }
+
+    /// The process whose executable lives inside the app bundle.
+    public static func pid(of appURL: String, in processes: [(pid: Int, executable: String)]) -> Int? {
+        func norm(_ s: String) -> String {
+            var t = s.replacingOccurrences(of: "file://", with: "").replacingOccurrences(of: "/private/var/", with: "/var/")
+            if !t.hasSuffix("/") && t.hasSuffix(".app") { t += "/" }
+            return t
+        }
+        let app = norm(appURL)
+        return processes.first { norm($0.executable).hasPrefix(app) }?.pid
     }
 }

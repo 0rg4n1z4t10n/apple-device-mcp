@@ -207,7 +207,11 @@ jobs:
         run: |
           swift build -c release
           BIN="$(swift build -c release --show-bin-path)/iphone-mcp"
-          "$BIN" probe-coredevice
+          if ! "$BIN" probe-coredevice; then
+            echo "probe failed; backtrace:"
+            lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- "$BIN" probe-coredevice || true
+            exit 1
+          fi
           "$BIN" doctor || true
 
       - name: devicectl commands the server uses

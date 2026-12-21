@@ -28,6 +28,8 @@ Add to Claude Code:
 
 """
 
+setvbuf(stdout, nil, _IONBF, 0)
+
 func printErr(_ s: String) {
     FileHandle.standardError.write(Data((s + "\n").utf8))
 }
@@ -99,6 +101,8 @@ case "probe":
         exit(1)
     } catch let e as CoreDeviceServiceError {
         print("CoreDeviceService answered: \(e)")
+        print("Mac IPv6 interfaces: \(TunnelAddress.localIPv6().map { "\($0.name)" }.joined(separator: " "))")
+        print("Asking AVConference for a screen-sharing offer...")
         do {
             let offer = try AVCOffer.make()
             print("AVConference screen-sharing offer: \(offer.count) bytes")
@@ -106,7 +110,6 @@ case "probe":
             print("AVConference screen-sharing offer failed: \(error)")
             exit(4)
         }
-        print("Mac IPv6 interfaces: \(TunnelAddress.localIPv6().map { "\($0.name)" }.joined(separator: " "))")
         exit(0)
     } catch {
         print("CoreDeviceService did not answer properly: \(error)")

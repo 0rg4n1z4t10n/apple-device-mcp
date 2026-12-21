@@ -5,16 +5,22 @@ screenshots, taps, swipes, typing, hardware buttons, opening and quitting apps, 
 WebDriverAgent) the on-screen element tree and system alerts.
 
 It talks to the phone the way Xcode does, through Apple's developer services, and never drives a
-Mac window. It picks one of two routes on first use (`--backend auto`, the default):
+Mac window. It picks a route per phone on first use (`--backend auto`, the default):
 
 | Route | How it works | Needs |
 |---|---|---|
-| **CoreDevice** (`coredevice`) | The same developer services Xcode 27's Device Hub uses: touch, button and keyboard events go to the phone's own HID daemon over CoreDevice's connection; screenshots come from `devicectl device capture screenshot`; apps launch through `devicectl`. Nothing is installed on the phone. The phone shows that the Mac is controlling it. | Xcode 27 on the Mac; on the phone, Developer Mode and the Xcode 27 Developer Disk Image (iOS 27; Xcode mounts it when the phone connects); phone unlocked |
+| **CoreDevice** (`coredevice`), iOS 27 | The same developer services Xcode 27's Device Hub uses: touch, button and keyboard events go to the phone's own HID daemon over CoreDevice's connection; screenshots come from `devicectl device capture screenshot`; apps launch through `devicectl`. Nothing is installed on the phone. iOS only accepts touches and typing while the Mac holds a Device Hub picture stream, so the server opens one with the first touch and closes it after 2 minutes without input; while it's open the phone shows that the Mac is controlling it and blocks its camera and microphone apps. | Xcode 27 on the Mac; on the phone, iOS 27, Developer Mode and the Xcode 27 Developer Disk Image (Xcode mounts it when the phone connects); phone unlocked |
 | **WebDriverAgent** (`wda`) | Apple's XCTest UI automation, through a small runner app on the phone ([WebDriverAgent](https://github.com/appium/WebDriverAgent), BSD-3-Clause). Adds the element tree with labels, tap by label and alerts. | Developer Mode, Settings > Developer > Enable UI Automation, and the runner signed with your team |
 
 With both available, touches go through CoreDevice and the element tree and alerts come from
 WebDriverAgent. Without WebDriverAgent, `iphone_read_screen` and `iphone_tap_text` read the screen
 with on-device OCR instead.
+
+iOS 26 and earlier refuse CoreDevice remote control, so those phones use WebDriverAgent for input.
+For the picture, any iPhone on a USB cable can also be seen the way QuickTime's movie recording
+does (CoreMediaIO screen capture, iOS 8 and later, no Developer Mode); the server uses it when the
+other routes can't show the screen. macOS asks for Camera permission for the app that runs the
+server the first time.
 
 ## Install
 
@@ -49,7 +55,9 @@ with on-device OCR instead.
    { "mcpServers": { "iphone": { "command": "/usr/local/bin/iphone-mcp" } } }
    ```
 
-5. Check everything with `iphone-mcp doctor`. No macOS privacy permissions are needed.
+5. Check everything with `iphone-mcp doctor`. `iphone-mcp self-check` (or the `iphone_self_check`
+   tool) tries every route with the phone on the cable, including whether USB capture and the
+   iOS 27 developer connection work at the same time over one cable. It sends no touches.
 
 ## Tools
 
@@ -69,6 +77,7 @@ with on-device OCR instead.
 | `iphone_press_button`, `iphone_lock` | Home and volume buttons; lock and wake (on CoreDevice the side button toggles) |
 | `iphone_open_app`, `iphone_close_app`, `iphone_active_app` | Apps by name or bundle id; which app is in front |
 | `iphone_list_apps`, `iphone_list_devices` | Installed apps and paired devices (Xcode's devicectl) |
+| `iphone_self_check` | Tries every route, including USB capture and the developer connection together |
 | `iphone_wait` | Pause |
 
 Every tool that changes the screen accepts `screenshot_after: true` to return the new screen in
@@ -91,8 +100,10 @@ the same call.
   entered on the phone.
 - On CoreDevice, typing uses a US keyboard layout; other characters go through the phone's
   clipboard and Command-V. The frontmost app isn't reported.
-- The CoreDevice input service is private Apple API from Xcode 27 and may change with Xcode
-  updates. `iphone-mcp doctor` shows whether it works on your Mac and phone.
+- The CoreDevice input service and picture stream are private Apple API from Xcode 27 and may
+  change with Xcode updates. `iphone-mcp doctor` shows whether it works on your Mac and phone.
+- While the picture stream is open, iOS blocks apps that use the camera or microphone, and a
+  phone call or FaceTime ends it. Ending remote control on the phone unpairs the Mac.
 - Pinch and rotate gestures aren't exposed yet. Apps with DRM content capture black.
 
 ## Development
@@ -108,7 +119,9 @@ python3 scripts/e2e_simulator.py .build/release/iphone-mcp http://127.0.0.1:8100
 CI (`.github/workflows/iphone-mcp.yml`) runs the tests, builds the universal PKG and the unsigned
 WebDriverAgent runner, installs the PKG, drives an iOS Simulator end to end through the server and
 WebDriverAgent, and on a macOS 27 / Xcode 27 runner checks that the CoreDevice plumbing loads and
-that CoreDeviceService answers (`iphone-mcp probe-coredevice`). Releases call the same workflow.
+that CoreDeviceService answers and AVConference makes a screen-sharing offer
+(`iphone-mcp probe-coredevice`). Releases call the same workflow.
 
-The CoreDevice wire format comes from the protocol notes of [ipb](https://github.com/ipbtools/ipb)
-(MIT) and pymobiledevice3's documented message shapes; the implementation here is independent.
+The CoreDevice wire format, the picture-stream start sequence (AVConference offer, mode 5) and the
+tunnel keep-alive come from [ipb](https://github.com/ipbtools/ipb) (MIT); the touch-needs-a-stream
+finding and message shapes are documented by pymobiledevice3. The implementation here is independent.

@@ -18,8 +18,9 @@ PB=/usr/libexec/PlistBuddy
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 ditto -x -k "$ZIP" "$WORK"
-APP="$(find "$WORK" -maxdepth 3 -name 'WebDriverAgentRunner-Runner.app' -type d | head -1)"
+APP="$(find "$WORK" -maxdepth 3 -name 'WebDriverAgentRunner*-Runner.app' -type d | head -1)"
 [ -d "$APP" ] || { echo "No WebDriverAgentRunner-Runner.app in $ZIP" >&2; exit 1; }
+OUT="$PWD/$(basename "$APP")"
 
 cp "$PROFILE" "$APP/embedded.mobileprovision"
 if [ -n "$BUNDLE_ID" ]; then

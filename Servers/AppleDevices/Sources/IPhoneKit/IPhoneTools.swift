@@ -105,7 +105,7 @@ public final class IPhoneTools: ToolProvider {
 
     // MARK: Schemas
 
-    static func schema(_ props: [String: JSONValue], required: [String] = []) -> JSONValue {
+    public static func schema(_ props: [String: JSONValue], required: [String] = []) -> JSONValue {
         ["type": "object", "properties": .object(props), "required": .array(required.map { .string($0) }), "additionalProperties": false]
     }
 

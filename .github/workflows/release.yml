@@ -1,10 +1,6 @@
-# Publishes a GitHub release when VERSION changes on main: builds and tests every server
-# on GitHub's public macOS runners through their own workflows, then attaches their files.
-# Ordinary pushes are tested by each server's workflow (appletv-mcp.yml, iphone-mcp.yml).
-#
-# Adding a server: add a job (or a reusable workflow called with the version) that
-#   builds it, tests it and uploads its release files as one artifact. Then add the
-#   job to `release.needs` and a download step for its artifact in `release`.
+# Publishes a GitHub release when VERSION changes on main: builds and tests the Apple device MCP
+# server (with the Apple TV helper inside its package) on GitHub's public macOS runners through
+# apple-device-mcp.yml, then attaches its files. Ordinary pushes are tested by that workflow.
 name: Build and release
 
 on:
@@ -34,31 +30,22 @@ jobs:
       - id: v
         run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
 
-  appletv:
-    name: Apple TV server
+  devices:
+    name: Apple device server
     needs: [version]
-    uses: ./.github/workflows/appletv-mcp.yml
-    with:
-      version: ${{ needs.version.outputs.version }}
-
-  iphone:
-    name: iPhone server
-    needs: [version]
-    uses: ./.github/workflows/iphone-mcp.yml
+    uses: ./.github/workflows/apple-device-mcp.yml
     with:
       version: ${{ needs.version.outputs.version }}
 
   release:
     name: Publish release
-    needs: [version, appletv, iphone]
-    # Each server's own build must pass; a server's extra test jobs that its release files
-    # don't depend on (like the iPhone simulator test) don't hold the release back.
-    # The download steps below fail if a server produced no release files.
+    needs: [version, devices]
+    # The server's build must pass (the artifact download below fails without it); extra test
+    # jobs its release files don't depend on (simulator, Xcode 27 probe) don't hold it back.
     if: >-
       always() && github.ref == 'refs/heads/main'
       && needs.version.result == 'success'
-      && needs.appletv.result == 'success'
-      && needs.iphone.result != 'cancelled'
+      && needs.devices.result != 'cancelled'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -82,13 +69,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.version.outputs.exists == 'false'
         with:
-          name: appletv-release
-          path: dist
-
-      - uses: actions/download-artifact@v4
-        if: steps.version.outputs.exists == 'false'
-        with:
-          name: iphone-mcp
+          name: apple-device-mcp
           path: dist
 
       - name: Create release
@@ -102,13 +83,14 @@ jobs:
           cat > ../notes.md <<NOTES
           Built and tested on GitHub's macOS runners from ${GITHUB_SHA}.
 
-          Packages are unsigned. To sign them with your own Developer ID, see Servers/AppleTV/SIGNING.md.
-          If macOS blocks an unsigned package, open System Settings > Privacy & Security and choose Open Anyway.
+          **One server for every Apple device:** install \`apple-device-mcp-${V}.pkg\`, then run
+          \`claude mcp add apple-devices -- /usr/local/bin/apple-device-mcp\`. It replaces the separate
+          iphone-mcp and appletv-mcp servers (remove those with \`claude mcp remove iphone\` and
+          \`claude mcp remove appletv\`). Guide: Servers/AppleDevices/README.md.
 
-          **Apple TV server:** install \`appletv-mcp-${V}-arm64.pkg\`, then run
-          \`claude mcp add appletv -- /usr/local/bin/appletv-mcp\`. Guide: Servers/AppleTV/README.md.
-
-          **iPhone server:** install \`iphone-mcp-${V}.pkg\`. Guide: Servers/iPhone/README.md.
+          Optional WebDriverAgent runners (iPhone/iPad and Apple TV) are attached unsigned; sign them with
+          \`resign-wda.sh\` and your developer identity. The package is unsigned; if macOS blocks it, open
+          System Settings > Privacy & Security and choose Open Anyway.
           NOTES
           gh release create "v${V}" ./* \
             --target "${GITHUB_SHA}" \

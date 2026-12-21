@@ -116,6 +116,11 @@ public extension JSONValue {
         objectValue?[key]
     }
 
+    subscript(index: Int) -> JSONValue? {
+        guard let a = arrayValue, a.indices.contains(index) else { return nil }
+        return a[index]
+    }
+
     /// Compact JSON text with sorted keys.
     func jsonString(pretty: Bool = false) -> String {
         let enc = JSONEncoder()

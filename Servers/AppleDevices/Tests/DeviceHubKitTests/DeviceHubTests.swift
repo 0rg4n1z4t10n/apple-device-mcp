@@ -1,0 +1,175 @@
+import Foundation
+import XCTest
+@testable import DeviceHubKit
+@testable import IPhoneKit
+@testable import MCPKit
+
+/// devicectl's `list devices` answer with one device of each kind.
+let fleetJSON = """
+{"result":{"devices":[
+  {"identifier":"PHONE-1","deviceProperties":{"name":"Pedro's iPhone","osVersionNumber":"27.2"},
+   "hardwareProperties":{"udid":"00008110-AAA","platform":"iOS","deviceType":"iPhone","marketingName":"iPhone 17 Pro"},
+   "connectionProperties":{"tunnelState":"connected","transportType":"wired","pairingState":"paired"},
+   "capabilities":[{"featureIdentifier":"com.apple.coredevice.feature.remote.hid.digitizer","name":"Digitizer"}]},
+  {"identifier":"PAD-1","deviceProperties":{"name":"Studio iPad","osVersionNumber":"27.1"},
+   "hardwareProperties":{"udid":"00008120-BBB","platform":"iOS","deviceType":"iPad"},
+   "connectionProperties":{"tunnelState":"disconnected","pairingState":"paired"}},
+  {"identifier":"TV-1","deviceProperties":{"name":"Living Room","osVersionNumber":"27.0"},
+   "hardwareProperties":{"udid":"00008301-CCC","platform":"tvOS","deviceType":"appleTV"},
+   "connectionProperties":{"tunnelState":"disconnected","pairingState":"paired"}},
+  {"identifier":"WATCH-1","deviceProperties":{"name":"Pedro's Watch","osVersionNumber":"27.0"},
+   "hardwareProperties":{"platform":"watchOS","deviceType":"appleWatch"},
+   "connectionProperties":{"pairingState":"paired"}},
+  {"identifier":"VISION-1","deviceProperties":{"name":"Vision Pro","osVersionNumber":"27.0"},
+   "hardwareProperties":{"platform":"xrOS","deviceType":"realityDevice"},
+   "connectionProperties":{"pairingState":"paired"}}
+]}}
+"""
+
+/// Answers devicectl calls from canned JSON and records every call.
+final class FakeDevicectl: CommandRunner, @unchecked Sendable {
+    var calls: [[String]] = []
+    var answers: [String: String] = ["list devices": fleetJSON]
+    func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (status: Int32, stdout: String, stderr: String) {
+        calls.append(arguments)
+        let words = arguments.dropFirst().prefix { !$0.hasPrefix("-") }.joined(separator: " ")
+        if let i = arguments.firstIndex(of: "--json-output") {
+            let body = answers.first(where: { words.hasPrefix($0.key) })?.value ?? #"{"result":{}}"#
+            try body.write(toFile: arguments[i + 1], atomically: true, encoding: .utf8)
+        }
+        return (0, "ok", "")
+    }
+}
+
+final class DeviceHubTests: XCTestCase {
+    func devices() throws -> [DeviceInfo] { try DevicectlParser.devices(from: Data(fleetJSON.utf8)) }
+
+    func testPlatforms() throws {
+        let d = try devices()
+        XCTAssertEqual(d.map(\.devicePlatform), [.iOS, .iPadOS, .tvOS, .watchOS, .visionOS])
+        XCTAssertEqual(d.map(\.devicePlatform.hasTouchScreen), [true, true, false, false, false])
+        XCTAssertEqual(d[0].capabilities, ["com.apple.coredevice.feature.remote.hid.digitizer"])
+        XCTAssertEqual(d[2].osMajor, 27)
+        XCTAssertEqual(DevicePlatform.of(DeviceInfo(identifier: "H", name: "Kitchen", platform: "homeOS", deviceType: "homeView")), .homeView)
+        XCTAssertTrue(DevicePlatform.homeView.hasTouchScreen)
+        XCTAssertFalse(DevicePlatform.homeView.canRunWebDriverAgent)
+    }
+
+    func testPick() throws {
+        let d = try devices()
+        XCTAssertEqual(try DeviceRouter.pick(d, query: nil).identifier, "PHONE-1") // the only connected one
+        XCTAssertEqual(try DeviceRouter.pick(d, query: "living").identifier, "TV-1")
+        XCTAssertEqual(try DeviceRouter.pick(d, query: "tvOS").identifier, "TV-1")
+        XCTAssertEqual(try DeviceRouter.pick(d, query: "00008120-BBB").identifier, "PAD-1")
+        XCTAssertEqual(try DeviceRouter.pick(d, query: "vision").identifier, "VISION-1")
+        XCTAssertThrowsError(try DeviceRouter.pick(d, query: "pedro's")) // phone and watch
+        XCTAssertThrowsError(try DeviceRouter.pick(d, query: "kitchen")) { XCTAssertTrue($0 is DeviceRouter.NotFound) }
+        XCTAssertThrowsError(try DeviceRouter.pick([], query: nil)) { XCTAssertTrue($0 is DeviceRouter.NotFound) }
+    }
+
+    func testToolList() {
+        let tools = FleetTools.nativeTools
+        let names = tools.map(\.name)
+        XCTAssertEqual(Set(names).count, names.count, "tool names are unique")
+        for n in ["list_devices", "device_details", "devicectl", "devicectl_help", "coredevice_action", "coredevice_feature",
+                  "remote", "hid_button", "quicktime_capture", "developer_disk_image", "carplay", "pair_device",
+                  "screenshot", "tap", "swipe", "type_text", "press_button", "open_app", "open_url", "clipboard",
+                  "ui_tree", "read_screen", "phone_setup", "self_check", "control_status"] {
+            XCTAssertTrue(names.contains(n), "missing \(n)")
+        }
+        XCTAssertFalse(names.contains { $0.hasPrefix("iphone_") })
+        for t in tools where !["list_devices", "devicectl_help"].contains(t.name) {
+            XCTAssertNotNil(t.inputSchema["properties"]?["device"], "\(t.name) takes device")
+            XCTAssertEqual(t.inputSchema["type"], "object")
+        }
+    }
+
+    func testDevicectlToolAddsDevice() async throws {
+        let fake = FakeDevicectl()
+        let fleet = FleetTools(config: ServerConfig(), devicectl: Devicectl(runner: fake))
+        let r = await fleet.call(name: "devicectl", arguments: ["args": ["device", "info", "processes"], "device": "living"])
+        XCTAssertFalse(r.isError, "\(r)")
+        let call = try XCTUnwrap(fake.calls.last)
+        XCTAssertEqual(Array(call.prefix(6)), ["devicectl", "device", "info", "processes", "--device", "TV-1"])
+        XCTAssertTrue(call.contains("--json-output"))
+
+        _ = await fleet.call(name: "devicectl", arguments: ["args": ["device", "process", "launch", "--terminate-existing", "com.apple.TVSettings"], "device": "TV-1"])
+        XCTAssertEqual(Array(fake.calls.last!.prefix(6)), ["devicectl", "device", "process", "launch", "--device", "TV-1"])
+
+        _ = await fleet.call(name: "devicectl", arguments: ["args": ["list", "devices"]])
+        XCTAssertFalse(fake.calls.last!.contains("--device"))
+        XCTAssertTrue(FleetTools.needsDevice(["manage", "pair"]))
+        XCTAssertFalse(FleetTools.needsDevice(["manage", "ddis", "update"]))
+    }
+
+    func testTouchToolsExplainOtherPlatforms() async {
+        let fleet = FleetTools(config: ServerConfig(), devicectl: Devicectl(runner: FakeDevicectl()))
+        let r = await fleet.call(name: "swipe", arguments: ["device": "Pedro's Watch", "from_x": 1, "from_y": 1, "to_x": 2, "to_y": 2])
+        XCTAssertTrue(r.isError)
+        guard case .text(let t) = r.content.first else { return XCTFail() }
+        XCTAssertTrue(t.contains("touch screen") && t.contains("watchOS"), t)
+    }
+
+    func testRouteReportAndList() async throws {
+        let fleet = FleetTools(config: ServerConfig(), devicectl: Devicectl(runner: FakeDevicectl()))
+        let r = await fleet.call(name: "list_devices", arguments: ["include_capture": false])
+        XCTAssertFalse(r.isError)
+        guard case .text(let t) = r.content.first else { return XCTFail() }
+        let j = try JSONValue.parse(t)
+        XCTAssertEqual(j["devices"]?.arrayValue?.count, 5)
+        XCTAssertEqual(j["devices"]?[2]?["platform"], "tvOS")
+        let report = try fleet.routeReport(try devices()[2])
+        XCTAssertNotNil(report["routes"]?["remoteProtocol"])
+        XCTAssertNotNil(report["routes"]?["webDriverAgent"])
+        XCTAssertNil(try fleet.routeReport(try devices()[3])["routes"]?["webDriverAgent"])
+    }
+
+    func testXPCJSONRoundTrip() {
+        let v: JSONValue = ["a": 1, "b": "text", "c": true, "d": ["$uint64": 7], "e": ["$data": "AQID"],
+                            "f": ["$uuid": "E621E1F8-C36C-495A-93FC-0C247A3E6E5F"], "g": [1.5, "x"]]
+        let back = XPCJSON.json(from: XPCJSON.xpc(from: v))
+        XCTAssertEqual(back, v)
+    }
+
+    func testCarPlayDisplayPicking() {
+        let main: JSONValue = ["identifier": "1", "isMain": true]
+        let car: JSONValue = ["identifier": "CAR-7", "name": "CarPlay"]
+        XCTAssertTrue(FleetTools.isMainDisplay(main))
+        XCTAssertFalse(FleetTools.isMainDisplay(car))
+        XCTAssertEqual(FleetTools.displayID(car), "CAR-7")
+    }
+
+    /// A tiny MCP server in Python stands in for the Apple TV helper.
+    func testChildMCPProxy() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("child-mcp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let script = dir.appendingPathComponent("fake-helper")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        for line in sys.stdin:
+            m = json.loads(line)
+            if "id" not in m: continue
+            meth = m["method"]
+            if meth == "initialize": r = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "appletv", "version": "1"}}
+            elif meth == "tools/list": r = {"tools": [{"name": "press", "description": "Press a button", "inputSchema": {"type": "object", "properties": {"button": {"type": "string"}}}}]}
+            elif meth == "tools/call": r = {"content": [{"type": "text", "text": "pressed " + m["params"]["arguments"].get("button", "?")}], "isError": False}
+            else: r = {}
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\\n"); sys.stdout.flush()
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let child = ChildMCP(executable: script.path, prefix: "appletv_")
+        defer { child.stop() }
+        let fleet = FleetTools(config: ServerConfig(), devicectl: Devicectl(runner: FakeDevicectl()), appleTV: child)
+        XCTAssertTrue(fleet.tools.contains { $0.name == "appletv_press" })
+        let r = await fleet.call(name: "appletv_press", arguments: ["button": "menu"])
+        XCTAssertEqual(r.content, [.text("pressed menu")])
+        // A device Xcode doesn't know falls back to the Remote protocol for an Apple TV job.
+        let fb = await fleet.call(name: "press_button", arguments: ["button": "select", "device": "Bedroom TV"])
+        XCTAssertEqual(fb.content, [.text("pressed select")])
+
+        let missing = ChildMCP(executable: dir.appendingPathComponent("nope").path, prefix: "appletv_")
+        XCTAssertEqual(missing.tools().count, 0)
+        XCTAssertNotNil(missing.lastError)
+    }
+}

@@ -13,6 +13,25 @@ public struct DeviceInfo: Equatable, Sendable {
     public var transport: String?
     public var pairingState: String?
     public var tunnelIPAddress: String?
+    /// CoreDevice features the device offers (featureIdentifier strings), when devicectl lists them.
+    public var capabilities: [String] = []
+
+    public init(identifier: String, name: String, udid: String? = nil, platform: String? = nil, deviceType: String? = nil,
+                model: String? = nil, osVersion: String? = nil, tunnelState: String? = nil, transport: String? = nil,
+                pairingState: String? = nil, tunnelIPAddress: String? = nil, capabilities: [String] = []) {
+        self.identifier = identifier
+        self.name = name
+        self.udid = udid
+        self.platform = platform
+        self.deviceType = deviceType
+        self.model = model
+        self.osVersion = osVersion
+        self.tunnelState = tunnelState
+        self.transport = transport
+        self.pairingState = pairingState
+        self.tunnelIPAddress = tunnelIPAddress
+        self.capabilities = capabilities
+    }
 
     public var isPhoneOrPad: Bool {
         let p = (platform ?? "").lowercased()
@@ -72,7 +91,8 @@ public enum DevicectlParser {
                 tunnelState: cp?["tunnelState"]?.stringValue,
                 transport: cp?["transportType"]?.stringValue,
                 pairingState: cp?["pairingState"]?.stringValue,
-                tunnelIPAddress: cp?["tunnelIPAddress"]?.stringValue
+                tunnelIPAddress: cp?["tunnelIPAddress"]?.stringValue,
+                capabilities: (d["capabilities"]?.arrayValue ?? []).compactMap { $0["featureIdentifier"]?.stringValue }
             )
         }
     }
@@ -240,6 +260,25 @@ public final class Devicectl {
     /// The text on the phone's clipboard (Xcode 27's `pasteboard paste`).
     public func pasteboardText(device: DeviceInfo) throws -> String {
         try runOutput(["device", "pasteboard", "paste", "--device", device.identifier, "--type", "public.utf8-plain-text", "--quiet", "--timeout", "30"], timeout: 40)
+    }
+
+    /// Runs any devicectl command and returns its exit status and output, for the server's
+    /// generic `devicectl` tool. With `json`, devicectl also writes its JSON answer, returned parsed.
+    public func runAny(_ args: [String], timeout: TimeInterval, input: Data? = nil, json: Bool) throws -> (status: Int32, stdout: String, stderr: String, json: JSONValue?) {
+        guard json else {
+            let r = try runner.run(xcrun, ["devicectl"] + args, timeout: timeout, input: input)
+            return (r.status, r.stdout, r.stderr, nil)
+        }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("apple-device-mcp-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let r = try runner.run(xcrun, ["devicectl"] + args + ["--json-output", tmp.path], timeout: timeout, input: input)
+        let parsed = (try? Data(contentsOf: tmp)).flatMap { try? JSONValue.parse($0) }
+        return (r.status, r.stdout, r.stderr, parsed)
+    }
+
+    /// `devicectl list devices` as devicectl wrote it.
+    public func listDevicesRaw() throws -> JSONValue {
+        try JSONValue.parse(runJSON(["list", "devices"], timeout: 30))
     }
 
     private func runJSON(_ args: [String], timeout: TimeInterval = 60) throws -> Data {

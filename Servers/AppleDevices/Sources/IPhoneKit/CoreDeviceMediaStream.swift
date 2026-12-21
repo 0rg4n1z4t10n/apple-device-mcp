@@ -62,7 +62,7 @@ public enum AVCOffer {
     /// Makes the offer in a child `iphone-mcp avc-offer` process when running as the server, so a
     /// crash inside the private framework can't take the server down.
     public static func makeIsolated(executable: String? = Bundle.main.executablePath) throws -> Data {
-        guard let executable, URL(fileURLWithPath: executable).lastPathComponent == "iphone-mcp" else {
+        guard let executable, ["iphone-mcp", "apple-device-mcp"].contains(URL(fileURLWithPath: executable).lastPathComponent) else {
             return try make()
         }
         let r = try ProcessRunner().run(executable, ["avc-offer"], timeout: 20)

@@ -9,7 +9,8 @@ the Apple TV's RemoteXPC developer services (CoreDevice screen capture, DVT
 instruments) over a tunnel, without root:
 
 * "userspace": pymobiledevice3's own pairing with the Apple TV (made with
-  developer_pair_start / developer_pair_finish, stored under ~/.pymobiledevice3)
+  developer_pair_start / developer_pair_finish, stored in apple-device-mcp's own folder,
+  ~/Library/Application Support/apple-device-mcp/appletv/pymobiledevice3, not ~/.pymobiledevice3)
   plus an in-process TCP/IP stack. Needs no Xcode.
 * "native": rides the tunnel macOS already keeps for a device paired in Xcode,
   via remotepairingd. Needs the Apple TV paired in Xcode, no root.
@@ -28,6 +29,26 @@ import queue
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+
+def use_app_home_folder() -> Path:
+    """Keeps pymobiledevice3's pairing records and caches in this server's own folder
+    (APPLE_DEVICE_MCP_DATA, default ~/Library/Application Support/apple-device-mcp) instead of
+    ~/.pymobiledevice3 or ~/.local/share/pymobiledevice3."""
+    base = os.environ.get("APPLE_DEVICE_MCP_DATA") or os.path.join(
+        os.path.expanduser("~"), "Library", "Application Support", "apple-device-mcp")
+    home = Path(base) / "appletv" / "pymobiledevice3"
+    home.mkdir(parents=True, exist_ok=True)
+    try:
+        import pymobiledevice3.common as common
+
+        common._HOMEFOLDER = home  # read by get_home_folder() on every call
+    except Exception:  # pragma: no cover - pymobiledevice3 missing is reported elsewhere
+        pass
+    return home
+
+
+use_app_home_folder()
 from typing import Any, Optional
 
 log = logging.getLogger(__name__)

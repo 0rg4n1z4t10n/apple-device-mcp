@@ -1,0 +1,264 @@
+# Builds and tests the one Apple device MCP server (Servers/AppleDevices) on GitHub's macOS runners,
+# with the Apple TV helper (Servers/AppleTV, built by appletv-mcp.yml) inside its package.
+# The release workflow calls this with a version; the release files end up in one artifact named
+# "apple-device-mcp": the PKG, the bare binary zip, and the unsigned WebDriverAgent runners
+# (iOS and tvOS) with their re-sign script.
+name: apple-device-mcp
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths:
+      - "Servers/**"
+      - ".github/workflows/apple-device-mcp.yml"
+      - ".github/workflows/appletv-mcp.yml"
+  pull_request:
+    paths:
+      - "Servers/**"
+      - ".github/workflows/apple-device-mcp.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to stamp into the binary and package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # When called by the release workflow, each call is its own group so release runs don't cancel each other.
+  group: apple-device-mcp-${{ github.ref }}-${{ inputs.version && github.run_id || 'ci' }}
+  cancel-in-progress: ${{ !inputs.version }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            v="${{ inputs.version }}"
+          else
+            v="$(tr -d '[:space:]' < VERSION)-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+
+  # The Apple TV helper: Remote protocol (pyatv), developer tunnel (pymobiledevice3), wireless capture.
+  appletv:
+    needs: [version]
+    uses: ./.github/workflows/appletv-mcp.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  build:
+    needs: [version, appletv]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: Servers/AppleDevices
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Test
+        run: swift test
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appletv-release
+          path: ${{ runner.temp }}/appletv
+
+      - name: Build package
+        run: |
+          ls -l "$RUNNER_TEMP/appletv"
+          scripts/build-pkg.sh "${{ needs.version.outputs.version }}" "$RUNNER_TEMP/dist" "$(ls "$RUNNER_TEMP"/appletv/appletv-mcp-*-macos-*.tar.gz | head -1)"
+
+      - name: Install package and smoke test
+        run: |
+          sudo installer -pkg "$RUNNER_TEMP/dist/apple-device-mcp-${{ needs.version.outputs.version }}.pkg" -target /
+          pkgutil --files io.github.0rg4n1z4t10n.apple-device-mcp | head -20
+          /usr/local/bin/apple-device-mcp --version
+          /usr/local/bin/apple-device-mcp --help | head -5
+          /usr/local/bin/apple-device-mcp doctor || true
+          APPLETV_HELPER_EXPECTED=1 python3 scripts/smoke_test.py /usr/local/bin/apple-device-mcp
+          # The helper keeps its state in the server's own folder, never ~/.pyatv.conf or ~/.pymobiledevice3.
+          test ! -e ~/.pyatv.conf && test ! -e ~/.pymobiledevice3 && test ! -e ~/.local/share/pymobiledevice3
+          ls -la ~/Library/"Application Support"/apple-device-mcp/appletv || true
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-device-mcp-part-server
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+  # Unsigned WebDriverAgent runners for real iPhones/iPads and Apple TVs (appium/WebDriverAgent, BSD-3-Clause).
+  # Optional: if one fails, the release still ships the server.
+  wda:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [iOS, tvOS]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch WebDriverAgent source (latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)"
+          echo "WebDriverAgent $tag"
+          git clone --depth 1 --branch "$tag" https://github.com/appium/WebDriverAgent.git "$RUNNER_TEMP/WebDriverAgent"
+          echo "$tag" > "$RUNNER_TEMP/wda-version.txt"
+
+      - name: Build unsigned runner
+        run: |
+          Servers/AppleDevices/scripts/build-wda.sh "$RUNNER_TEMP/WebDriverAgent" "$RUNNER_TEMP/wda-dist" "${{ matrix.platform }}"
+          # Shared files ship once (with the iOS runner), so the merged artifact has no duplicates.
+          if [ "${{ matrix.platform }}" = iOS ]; then
+            cp Servers/AppleDevices/scripts/resign-wda.sh "$RUNNER_TEMP/wda-dist/"
+            cp "$RUNNER_TEMP/WebDriverAgent/LICENSE" "$RUNNER_TEMP/wda-dist/WebDriverAgent-LICENSE.txt"
+            cp "$RUNNER_TEMP/wda-version.txt" "$RUNNER_TEMP/wda-dist/WebDriverAgent-version.txt"
+          fi
+
+      - name: Check the re-sign script with an ad-hoc identity
+        run: |
+          bash -n Servers/AppleDevices/scripts/resign-wda.sh
+          d="$(mktemp -d)" && cd "$d"
+          ditto -x -k "$RUNNER_TEMP"/wda-dist/WebDriverAgentRunner*-unsigned.zip .
+          app="$(ls -d WebDriverAgentRunner*-Runner.app)"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-device-mcp-part-wda-${{ matrix.platform }}
+          path: ${{ runner.temp }}/wda-dist/*
+          if-no-files-found: error
+
+  # Drives an iOS Simulator end to end through the server and WebDriverAgent (XCTest).
+  e2e-simulator:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch WebDriverAgent source (latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)"
+          git clone --depth 1 --branch "$tag" https://github.com/appium/WebDriverAgent.git "$RUNNER_TEMP/WebDriverAgent"
+
+      - name: Boot a simulator
+        id: sim
+        run: |
+          udid="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          ios = sorted((k for k in d if "iOS" in k), key=lambda k: [int(x) for x in k.split("iOS-")[-1].split("-")])
+          for rt in reversed(ios):
+              phones = [x for x in d[rt] if x["name"].startswith("iPhone")]
+              if phones:
+                  print(phones[0]["udid"]); break
+          ')"
+          test -n "$udid"
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: Build the server
+        working-directory: Servers/AppleDevices
+        run: |
+          swift build -c release
+          echo "BIN=$(swift build -c release --show-bin-path)/apple-device-mcp" >> "$GITHUB_ENV"
+
+      - name: Start WebDriverAgent in the simulator
+        run: |
+          cd "$RUNNER_TEMP/WebDriverAgent"
+          nohup xcodebuild test -project WebDriverAgent.xcodeproj -scheme WebDriverAgentRunner \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/wda-dd" \
+            > "$RUNNER_TEMP/wda.log" 2>&1 &
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:8100/status >/dev/null 2>&1; then echo "WebDriverAgent up after $((i*5))s"; exit 0; fi
+            sleep 5
+          done
+          tail -n 60 "$RUNNER_TEMP/wda.log"
+          exit 1
+
+      - name: End-to-end test
+        run: python3 Servers/AppleDevices/scripts/e2e_simulator.py "$BIN" http://127.0.0.1:8100
+
+      - name: WebDriverAgent log
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/wda.log"
+
+  # Builds and tests on macOS 27 with Xcode 27, checks the CoreDevice plumbing as far as a machine
+  # without devices allows, and records the devicectl options the generic tools rely on.
+  coredevice-xcode27:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: Servers/AppleDevices
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun devicectl --version || true
+
+      - name: Test
+        run: swift test
+
+      - name: Probe CoreDevice
+        if: always()
+        # A VM without a device can't prove the private frameworks work; report, don't block releases.
+        continue-on-error: true
+        run: |
+          swift build -c release
+          BIN="$(swift build -c release --show-bin-path)/apple-device-mcp"
+          "$BIN" probe-coredevice
+          "$BIN" doctor --no-appletv-helper || true
+
+      - name: devicectl commands the server uses
+        if: always()
+        continue-on-error: true
+        run: |
+          for c in "device capture screenshot" "device capture screenrecording" "device process openURL" \
+                   "device info displays" "device info details" "device pasteboard copy" "device simulate location" \
+                   "device settings appearance" "device orientation set" "manage pair" "device notification observe"; do
+            echo "::group::devicectl $c --help"
+            xcrun devicectl $c --help || true
+            echo "::endgroup::"
+          done
+
+  artifact:
+    needs: [build, wda]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge release files into one artifact
+        uses: actions/upload-artifact/merge@v4
+        with:
+          name: apple-device-mcp
+          pattern: apple-device-mcp-part-*
+          delete-merged: true

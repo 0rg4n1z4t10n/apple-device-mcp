@@ -12,7 +12,7 @@ import sys
 import time
 
 binary, wda_url = sys.argv[1], sys.argv[2]
-proc = subprocess.Popen([binary, "--backend", "wda", "--wda-url", wda_url], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+proc = subprocess.Popen([binary, "--backend", "wda", "--wda-url", wda_url, "--no-appletv-helper"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=sys.stderr, text=True, bufsize=1)
 next_id = 0
 failures = []
@@ -30,7 +30,12 @@ def rpc(method, params=None):
     return msg
 
 
+RENAMED = {"iphone_status": "control_status", "iphone_setup": "phone_setup"}
+
+
 def call(name, **args):
+    # The unified server's names drop the iphone_ prefix.
+    name = RENAMED.get(name, name.removeprefix("iphone_"))
     t = time.time()
     r = rpc("tools/call", {"name": name, "arguments": args})["result"]
     texts = [c["text"] for c in r["content"] if c["type"] == "text"]

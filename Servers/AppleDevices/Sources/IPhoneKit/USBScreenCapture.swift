@@ -3,12 +3,21 @@ import CoreImage
 import CoreMediaIO
 import Foundation
 
-/// Live picture of a USB-connected iPhone, the way QuickTime's "New Movie Recording" gets it:
-/// CoreMediaIO exposes trusted iOS devices as capture devices once a process opts in. Works on
-/// any iOS version without Developer Mode; macOS asks for Camera permission for the app that
-/// runs the server. The session stays running, so later frames are immediate.
+/// Live picture of a device the way QuickTime's "New Movie Recording" gets it: CoreMediaIO
+/// exposes trusted iPhones and iPads (USB) and Apple TVs (wireless), and any other device macOS
+/// offers as a screen, as capture devices once a process opts in. Works without Developer Mode;
+/// macOS asks for Camera permission for the app that runs the server. Each device gets its own
+/// session (see `QuickTimeCapture`), which stays running, so later frames are immediate.
 public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-    public static let shared = USBScreenCapture()
+    /// The iPhone/iPad session the touch-screen tools use when no device key is given.
+    public static let shared = USBScreenCapture(excludeTV: true)
+
+    /// True for the iPhone default: an Apple TV is never picked as "the only device".
+    let excludeTV: Bool
+    public init(excludeTV: Bool = false) {
+        self.excludeTV = excludeTV
+        super.init()
+    }
 
     private let queue = DispatchQueue(label: "iphone-mcp.usb-capture")
     private let lock = NSLock()
@@ -31,21 +40,54 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
         CMIOObjectSetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &prop, 0, nil, UInt32(MemoryLayout<UInt32>.size), &allow)
     }
 
-    static func screenDevices() -> [AVCaptureDevice] {
-        let s = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .muxed, position: .unspecified)
-        return s.devices.filter { d in
-            let m = (d.modelID + " " + d.localizedName).lowercased()
-            return !m.contains("appletv") && !m.contains("apple tv")
+    /// Every screen macOS offers as a capture device (muxed or video-only), any device type.
+    public static func screenDevices() -> [AVCaptureDevice] {
+        var seen = Set<String>()
+        var out: [AVCaptureDevice] = []
+        for media in [AVMediaType.muxed, AVMediaType.video] {
+            let s = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: media, position: .unspecified)
+            for d in s.devices where !seen.contains(d.uniqueID) {
+                // Webcams and capture cards are video devices too; screens of Apple devices are
+                // made by Apple and aren't the Mac's own camera.
+                let m = (d.modelID + " " + d.localizedName + " " + d.manufacturer).lowercased()
+                if media == .video && !(m.contains("apple") || m.contains("iphone") || m.contains("ipad") || m.contains("vision")) { continue }
+                seen.insert(d.uniqueID)
+                out.append(d)
+            }
         }
+        return out
     }
 
-    /// Picks the capture device for the phone: by UDID (the capture device's unique id), then by
-    /// name, then the only iOS screen if there is just one.
-    static func pick(_ devices: [AVCaptureDevice], udid: String?, name: String?) -> AVCaptureDevice? {
+    static func isTV(_ d: AVCaptureDevice) -> Bool {
+        let m = (d.modelID + " " + d.localizedName).lowercased()
+        return m.contains("appletv") || m.contains("apple tv")
+    }
+
+    /// Picks the capture device: by UDID (the capture device's unique id), then by exact name,
+    /// then by partial name, then the only screen if there is just one.
+    static func pick(_ devices: [AVCaptureDevice], udid: String?, name: String?, excludeTV: Bool = false) -> AVCaptureDevice? {
         func clean(_ s: String) -> String { s.lowercased().replacingOccurrences(of: "-", with: "") }
         if let udid, !udid.isEmpty, let d = devices.first(where: { clean($0.uniqueID).contains(clean(udid)) }) { return d }
-        if let name, !name.isEmpty, let d = devices.first(where: { $0.localizedName.caseInsensitiveCompare(name) == .orderedSame }) { return d }
-        return devices.count == 1 ? devices[0] : nil
+        if let name, !name.isEmpty {
+            if let d = devices.first(where: { $0.localizedName.caseInsensitiveCompare(name) == .orderedSame }) { return d }
+            let partial = devices.filter { $0.localizedName.localizedCaseInsensitiveContains(name) || name.localizedCaseInsensitiveContains($0.localizedName) }
+            if partial.count == 1 { return partial[0] }
+        }
+        let pool = excludeTV ? devices.filter { !isTV($0) } : devices
+        return pool.count == 1 ? pool[0] : nil
+    }
+
+    /// Name, unique id and model of every capture screen, waiting up to `wait` seconds for them
+    /// to appear after the opt-in.
+    public static func list(wait: TimeInterval) async -> [[String: String]] {
+        optIn()
+        let deadline = Date().addingTimeInterval(wait)
+        var devices = screenDevices()
+        while devices.isEmpty && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            devices = screenDevices()
+        }
+        return devices.map { ["name": $0.localizedName, "uniqueID": $0.uniqueID, "model": $0.modelID, "manufacturer": $0.manufacturer] }
     }
 
     private static var askTimedOut = false
@@ -83,8 +125,8 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
         default: break
         }
         throw ToolError("""
-        Camera permission is needed to see the iPhone over USB (the same way QuickTime does). Turn on \
-        the app that runs this server in System Settings > Privacy & Security > Camera, then restart it.
+        Camera permission is needed to see the device the way QuickTime does. Turn on the app that \
+        runs this server in System Settings > Privacy & Security > Camera, then restart it.
         """)
     }
 
@@ -100,7 +142,7 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
             if let img = newest() { return img }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        throw ToolError("The iPhone's USB screen stream sent no picture. Unlock the phone and keep it on the cable.")
+        throw ToolError("The device's QuickTime-style screen stream sent no picture. Unlock it (an iPhone or iPad stays on the cable; an Apple TV stays awake on the same network).")
     }
 
     func start(udid: String?, name: String?, timeout: TimeInterval) async throws {
@@ -108,13 +150,13 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
         var device: AVCaptureDevice?
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            device = Self.pick(Self.screenDevices(), udid: udid, name: name)
+            device = Self.pick(Self.screenDevices(), udid: udid, name: name, excludeTV: excludeTV)
             if device != nil { break }
             try await Task.sleep(nanoseconds: 300_000_000)
         }
         guard let device else {
             let seen = Self.screenDevices().map(\.localizedName)
-            throw ToolError("No iPhone screen is available over USB\(seen.isEmpty ? "" : " (seen: \(seen.joined(separator: ", ")))"). Connect it with a cable, unlock it and tap Trust.")
+            throw ToolError("No matching screen is available the way QuickTime sees it\(seen.isEmpty ? "" : " (seen: \(seen.joined(separator: ", ")))"). Connect an iPhone or iPad with a cable, unlock it and tap Trust; an Apple TV has to be awake on the same network and allowed in QuickTime once.")
         }
         let s = AVCaptureSession()
         let input = try AVCaptureDeviceInput(device: device)
@@ -173,5 +215,29 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
     public static func capture(from image: CGImage) -> Capture {
         let scale: Double = image.width >= 1000 || image.height >= 2000 ? 3 : 2
         return Capture(image: image, size: Size(width: Double(image.width) / scale, height: Double(image.height) / scale))
+    }
+}
+
+/// One QuickTime-style capture session per device, so several devices can be watched at once.
+public enum QuickTimeCapture {
+    private static let lock = NSLock()
+    private static var sessions: [String: USBScreenCapture] = [:]
+
+    /// The session for a device key (its UDID or name). iPhones keep using `USBScreenCapture.shared`.
+    public static func session(for key: String) -> USBScreenCapture {
+        lock.lock(); defer { lock.unlock() }
+        if let s = sessions[key] { return s }
+        let s = USBScreenCapture()
+        sessions[key] = s
+        return s
+    }
+
+    public static func stopAll() {
+        lock.lock()
+        let all = Array(sessions.values)
+        sessions.removeAll()
+        lock.unlock()
+        all.forEach { $0.stop() }
+        USBScreenCapture.shared.stop()
     }
 }

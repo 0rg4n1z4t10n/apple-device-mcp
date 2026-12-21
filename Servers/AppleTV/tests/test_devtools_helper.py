@@ -1,5 +1,6 @@
 """The GPL helper runs as its own process; the MCP server never imports pymobiledevice3."""
 
+import os
 import subprocess
 import sys
 
@@ -35,3 +36,15 @@ async def test_helper_roundtrip(monkeypatch, tmp_path):
 
 def test_helper_command_points_somewhere():
     assert helper_command()
+
+
+def test_state_lives_in_the_servers_own_folder(tmp_path):
+    """Pairings and caches go under apple-device-mcp's folder, not ~/.pymobiledevice3 or ~/.pyatv.conf."""
+    code = (
+        "import atv_devtools.core, pymobiledevice3.common as c; print(c.get_home_folder());"
+        "from appletv_mcp.remote import default_storage_path; print(default_storage_path())"
+    )
+    env = dict(os.environ, APPLE_DEVICE_MCP_DATA=str(tmp_path))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True).stdout.split("\n")
+    assert out[0] == str(tmp_path / "appletv" / "pymobiledevice3"), out
+    assert out[1] == str(tmp_path / "appletv" / "pyatv.conf"), out

@@ -143,6 +143,17 @@ def match_app(apps: list[tuple[str, str]], query: str) -> Optional[tuple[str, st
     return None
 
 
+def app_data_dir() -> str:
+    """The server's own folder for pairings and state, never pyatv's generic ~/.pyatv.conf."""
+    base = os.environ.get("APPLE_DEVICE_MCP_DATA") or os.path.join(
+        os.path.expanduser("~"), "Library", "Application Support", "apple-device-mcp")
+    return os.path.join(base, "appletv")
+
+
+def default_storage_path() -> str:
+    return os.path.join(app_data_dir(), "pyatv.conf")
+
+
 def device_summary(conf: BaseConfig, storage_has: set[str] | None = None) -> dict[str, Any]:
     info = conf.device_info
     services = []
@@ -225,7 +236,7 @@ class RemoteManager:
     hosts: list[str] = field(
         default_factory=lambda: [h for h in os.environ.get("APPLETV_MCP_HOSTS", "").split(",") if h.strip()]
     )
-    storage_path: Optional[str] = field(default_factory=lambda: os.environ.get("APPLETV_MCP_STORAGE"))
+    storage_path: Optional[str] = field(default_factory=lambda: os.environ.get("APPLETV_MCP_STORAGE") or default_storage_path())
 
     def __post_init__(self) -> None:
         self._storage: Optional[FileStorage] = None
@@ -239,7 +250,9 @@ class RemoteManager:
         if self._storage is None:
             loop = asyncio.get_running_loop()
             if self.storage_path:
-                self._storage = FileStorage(os.path.expanduser(self.storage_path), loop)
+                path = os.path.expanduser(self.storage_path)
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                self._storage = FileStorage(path, loop)
             else:
                 self._storage = FileStorage.default_storage(loop)
             await self._storage.load()

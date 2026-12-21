@@ -39,6 +39,7 @@ jobs:
           walk 0
           h "devicectl list devices (no devices)"; xcrun devicectl list devices --json-output - 2>&1 | head -40
       - name: CoreDevice actions, features, services
+        if: always()
         shell: bash
         run: |
           set +e
@@ -52,20 +53,27 @@ jobs:
             h "service names in $b"
             strings -a "$b" | grep -Eo 'com\.apple\.(coredevice|dt|instruments|mobile|remote|amfi|accessibility|internal)[A-Za-z0-9_.-]*(service|Service|shim|remote|proxy|Proxy|d)\b' | sort -u | head -150
           done
-          h "Swift types: actions and features (CoreDevice)"
-          nm -gU /Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/CoreDevice 2>/dev/null | awk '{print $3}' | xcrun swift-demangle --simplified 2>/dev/null | grep -Eo 'CoreDevice\.[A-Za-z]+(Action|Feature|Request|Response|Service)[A-Za-z]*' | sort -u | head -400
+          for fw in CoreDevice CoreDeviceUtilities; do
+            h "Swift types: actions, features, services ($fw)"
+            nm -gU /Library/Developer/PrivateFrameworks/$fw.framework/Versions/A/$fw 2>/dev/null | xcrun swift-demangle --simplified 2>/dev/null | grep -Eo '(CoreDevice|CoreDeviceUtilities|CoreDeviceProtocols)\.[A-Za-z]+(Action|Feature|Request|Response|Service|Input|Output)\b' | sort -u | head -300
+          done
           h "Swift types in devicectl"
-          nm -m "$DC" 2>/dev/null | grep -o '_\$s[^ ]*' | xcrun swift-demangle --simplified 2>/dev/null | grep -Eo '[A-Za-z]+(Command|Action)[A-Za-z]*' | sort -u | head -200
+          strings -a "$DC" | grep -Eo '[A-Z][A-Za-z]+(Command|Action)\b' | sort -u | head -200
+          true
       - name: Developer disk images (device side)
+        if: always()
         shell: bash
         run: |
           set +e
           h() { echo; echo "===== $* ====="; }
           XC="$(xcode-select -p)/.."
+          h "devicectl manage ddis update"; xcrun devicectl manage ddis update 2>&1 | tail -5
+          h "preferred DDIs"; xcrun devicectl list preferredDDI --json-output - 2>&1 | head -80
+          h "DDI dirs"; ls -laR /Library/Developer/DeveloperDiskImages /Library/Developer/CoreDevice/CandidateDDIs 2>&1 | head -60
           h "DDI candidates"
           find "$XC/Contents" /Library/Developer -maxdepth 7 \( -iname '*.dmg' -o -iname 'BuildManifest.plist' -o -iname '*.trustcache' \) 2>/dev/null | grep -i -E 'ddi|disk|image|Personalized|cryptex' | head -40
           i=0
-          for dmg in $(find "$XC/Contents" /Library/Developer -maxdepth 7 -iname '*.dmg' 2>/dev/null | grep -i -E 'ddi|DeveloperDiskImage|Personalized' | head -6); do
+          for dmg in $(find "$XC/Contents" /Library/Developer -maxdepth 7 -iname '*.dmg' 2>/dev/null | grep -i -E 'ddi|DeveloperDiskImage|Personalized|Image|cryptex' | grep -v -i simulator | head -8); do
             i=$((i+1)); mp="/tmp/ddi$i"; mkdir -p "$mp"
             h "mount $dmg"
             hdiutil attach -nobrowse -readonly -noverify -mountpoint "$mp" "$dmg" 2>&1 | tail -2
@@ -86,3 +94,4 @@ jobs:
             find "$mp" -name '*.dtservicehub' -maxdepth 6 2>/dev/null | head -40
             hdiutil detach "$mp" -force >/dev/null 2>&1
           done
+          true

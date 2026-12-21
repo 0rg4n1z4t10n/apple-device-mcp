@@ -1,5 +1,6 @@
-# Builds and tests every server on GitHub's public macOS runners, and publishes a
-# GitHub release when VERSION changes on the default branch. No manual steps.
+# Publishes a GitHub release when VERSION changes on main: builds and tests every server
+# on GitHub's public macOS runners through their own workflows, then attaches their files.
+# Ordinary pushes are tested by each server's workflow (appletv-mcp.yml, iphone-mcp.yml).
 #
 # Adding a server: add a job (or a reusable workflow called with the version) that
 #   builds it, tests it and uploads its release files as one artifact. Then add the
@@ -8,18 +9,19 @@ name: Build and release
 
 on:
   push:
-    branches: [main, "dev/**"]
-  pull_request:
+    branches: [main]
+    paths:
+      - VERSION
+      - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Runs on main never cancel each other: with several pushes a minute, a shared group kept
-# replacing the waiting run and no release went out. Only pull-request runs are grouped.
+# One release at a time, and never cancelled: VERSION changes are rare.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: release
+  cancel-in-progress: false
 
 jobs:
   version:
@@ -32,6 +34,13 @@ jobs:
       - id: v
         run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
 
+  appletv:
+    name: Apple TV server
+    needs: [version]
+    uses: ./.github/workflows/appletv-mcp.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   iphone:
     name: iPhone server
     needs: [version]
@@ -39,82 +48,13 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
 
-  appletv:
-    name: Apple TV server
-    runs-on: macos-26
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: Servers/AppleTV
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[test]" pyinstaller
-
-      - name: Fetch pyatv's fake Apple TV for end-to-end tests
-        run: |
-          V="$(python -c 'import importlib.metadata as m; print(m.version("pyatv"))')"
-          SRC="$RUNNER_TEMP/pyatv-src"
-          mkdir -p "$SRC/fake"
-          python -m pip download --no-binary :all: --no-deps "pyatv==$V" -d "$SRC"
-          tar -xzf "$SRC/pyatv-$V.tar.gz" -C "$SRC"
-          cp -R "$SRC/pyatv-$V/tests" "$SRC/fake/tests"
-          echo "PYATV_SOURCE=$SRC/fake" >> "$GITHUB_ENV"
-
-      - name: Unit, protocol and end-to-end tests (source)
-        run: python -m pytest -v
-
-      - name: Build package
-        run: packaging/build_pkg.sh
-
-      - name: Test the frozen programs
-        run: |
-          APP=build/dist/appletv-mcp
-          "$APP/appletv-mcp" --version
-          "$APP/appletv-mcp" selftest
-          "$APP/atv-devtools" --selftest
-          "$APP/atv-capture" list --wait 2
-          # No Apple TV on the runner: live capture must fail cleanly with guidance.
-          out="$("$APP/atv-capture" serve --wait 1 </dev/null || true)"
-          echo "$out"
-          echo "$out" | grep -q "No Apple TV capture device"
-          APPLETV_MCP_EXE="$PWD/$APP/appletv-mcp" \
-          APPLETV_MCP_DEVTOOLS_HELPER="$PWD/$APP/atv-devtools" \
-            python -m pytest -v tests/test_stdio.py tests/test_devtools_helper.py
-
-      - name: Install the package and test what it installed
-        run: |
-          sudo installer -pkg build/out/*.pkg -target /
-          ls -la /usr/local/bin/appletv-mcp /usr/local/lib/appletv-mcp
-          appletv-mcp --version
-          appletv-mcp selftest
-          appletv-mcp doctor
-          APPLETV_MCP_EXE=/usr/local/bin/appletv-mcp python -m pytest -v tests/test_stdio.py
-          pkgutil --pkg-info io.github.0rg4n1z4t10n.appletv-mcp
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: appletv-release
-          path: Servers/AppleTV/build/out/*
-          if-no-files-found: error
-
   release:
     name: Publish release
     needs: [version, appletv, iphone]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    concurrency:
-      group: release
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 

@@ -308,7 +308,7 @@ public final class Devicectl {
     }
 
     public func listDevices() throws -> [DeviceInfo] {
-        try DevicectlParser.devices(from: runJSON(["list", "devices"], timeout: 30))
+        try DevicectlParser.devices(from: runJSON(["list", "devices"], timeout: 60))
     }
 
     public func resolve(_ query: String?) throws -> DeviceInfo {

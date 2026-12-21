@@ -26,7 +26,8 @@ public final class Simctl {
 
     /// Booted simulators; empty when simctl isn't available.
     public func bootedDevices() -> [DeviceInfo] {
-        guard let out = try? run(["list", "devices", "booted", "-j"], timeout: 30),
+        // CoreSimulator can be slow to answer right after a simulator boots.
+        guard let out = try? run(["list", "devices", "booted", "-j"], timeout: 90),
               let json = try? JSONValue.parse(out) else { return [] }
         return Self.devices(from: json)
     }

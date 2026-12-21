@@ -562,7 +562,8 @@ public final class IPhoneTools: ToolProvider {
         let device = try args.string("device") ?? config.defaultDevice
 
         if let bundleId, !bundleId.isEmpty {
-            if try await driver.launch(bundleId: bundleId) {
+            // The control route first; devicectl when it can't (or isn't reachable right now).
+            if (try? await driver.launch(bundleId: bundleId)) == true {
                 return .text("Opened \(bundleId).")
             }
             let d = try devicectl.resolve(device)
@@ -574,7 +575,9 @@ public final class IPhoneTools: ToolProvider {
         if let d = try? devicectl.resolve(device),
            let apps = try? devicectl.listApps(device: d),
            let app = DevicectlParser.findApp(apps, query: name) {
-            _ = try await driver.launch(bundleId: app.bundleIdentifier)
+            if (try? await driver.launch(bundleId: app.bundleIdentifier)) != true {
+                try devicectl.launch(bundleId: app.bundleIdentifier, device: d, terminateExisting: false)
+            }
             return .text("Opened \(app.name ?? app.bundleIdentifier).")
         }
 
@@ -685,7 +688,6 @@ public final class IPhoneTools: ToolProvider {
     }
 
     func closeApp(_ args: Args) async throws -> ToolResult {
-        let n = try await control(AppControl.self)
         var bundleId = try args.string("bundle_id")
         if bundleId == nil || bundleId!.isEmpty {
             guard let name = try args.string("name"), !name.isEmpty else { throw ToolError("Pass 'bundle_id' or 'name'.") }
@@ -695,7 +697,14 @@ public final class IPhoneTools: ToolProvider {
             }
             bundleId = app.bundleIdentifier
         }
-        let ok = try await n.terminate(bundleId: bundleId!)
+        let ok: Bool
+        do {
+            ok = try await control(AppControl.self).terminate(bundleId: bundleId!)
+        } catch {
+            // No input route to the phone right now; Xcode's devicectl can still quit the app.
+            let d = try devicectl.resolve(try args.string("device") ?? config.defaultDevice)
+            ok = try devicectl.terminate(bundleId: bundleId!, device: d)
+        }
         return .text(ok ? "Quit \(bundleId!)." : "\(bundleId!) wasn't running.")
     }
 

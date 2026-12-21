@@ -18,8 +18,12 @@ binary = sys.argv[1]
 c = Client([binary, "--no-appletv-helper"])
 call, check = c.call, c.check
 
-r, t, _ = call("list_devices", include_capture=False)
-sims = [d for d in json.loads(t[0]).get("devices", []) if d.get("simulator")] if not r["isError"] else []
+sims = []
+for attempt in range(4):  # CoreSimulator can be slow to answer right after a boot
+    r, t, _ = call("list_devices", include_capture=False, fresh=True)
+    sims = [d for d in json.loads(t[0]).get("devices", []) if d.get("simulator")] if not r["isError"] else []
+    if sims:
+        break
 platforms = sorted({d["platform"] for d in sims})
 print("simulators:", [(d["name"], d["platform"], d.get("osVersion")) for d in sims])
 check(len(platforms) >= 1, f"list_devices finds the booted simulators: {platforms}")

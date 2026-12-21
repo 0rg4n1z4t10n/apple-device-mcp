@@ -1,0 +1,88 @@
+# Builds and tests the iPhone MCP server on GitHub's macOS runners.
+# The release workflow calls this with `uses: ./.github/workflows/iphone-mcp.yml` and a version;
+# it uploads the PKG and zip as the artifact named "iphone-mcp".
+name: iphone-mcp
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "Servers/iPhone/**"
+      - ".github/workflows/iphone-mcp.yml"
+  pull_request:
+    paths:
+      - "Servers/iPhone/**"
+      - ".github/workflows/iphone-mcp.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to stamp into the binary and package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iphone-mcp-${{ github.ref }}-${{ inputs.version || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: Servers/iPhone
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Test
+        run: swift test
+
+      - name: Version
+        id: version
+        working-directory: .
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            v="${{ inputs.version }}"
+          elif [ -f VERSION ]; then
+            v="$(tr -d '[:space:]' < VERSION)-dev.${GITHUB_RUN_NUMBER}"
+          else
+            v="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+
+      - name: Build package
+        run: scripts/build-pkg.sh "${{ steps.version.outputs.version }}" "$RUNNER_TEMP/dist"
+
+      - name: Install package and smoke test
+        run: |
+          sudo installer -pkg "$RUNNER_TEMP/dist/iphone-mcp-${{ steps.version.outputs.version }}.pkg" -target /
+          /usr/local/bin/iphone-mcp --version
+          /usr/local/bin/iphone-mcp --help | head -5
+          /usr/local/bin/iphone-mcp doctor || true
+          python3 scripts/smoke_test.py /usr/local/bin/iphone-mcp --screenshot "$RUNNER_TEMP/smoke-screenshot.png"
+
+      - name: Upload smoke-test screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-mcp-smoke-screenshot
+          path: ${{ runner.temp }}/smoke-screenshot.png
+          if-no-files-found: ignore
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-mcp
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error

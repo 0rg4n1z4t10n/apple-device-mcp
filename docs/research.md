@@ -48,3 +48,17 @@ Computer-use routes (driving the iPhone Mirroring window) are out. Private Apple
 
 - Xcode's MCP (`xcrun mcpbridge`, headless `xcrun mcp-server` in Xcode 27) builds, runs and debugs on devices, but its screen and input tools work only with simulators.
 - iPhone Mirroring and Apple's own Apple TV remote stack on the Mac (TVRemoteCore, rapportd) need Apple-only entitlements, confirmed by reading their signatures on GitHub's runners with `.github/workflows/research-inspect.yml`.
+
+## Update: older iOS and ranking by preference (21 December 2026)
+
+Preference order: native with nothing on the device, then an app on the device, then a jailbreak tweak.
+
+| iOS | Picture | Input |
+| --- | --- | --- |
+| 27 and later | CoreDevice live stream (or QuickTime USB capture) | CoreDevice remote input, nothing installed |
+| 26 and earlier | QuickTime USB capture through AVFoundation (iOS 8+, about 59 fps; status bar frozen at 9:41 and notifications hidden while capturing) | WebDriverAgent (app on the phone). Nothing-installed alternatives are an external USB/Bluetooth HID device with AssistiveTouch, or the weak accessibility-audit service |
+
+- Raw USB capture reimplementations (quicktime_video_hack) stop working on macOS 26, which requires an Apple entitlement; use AVFoundation.
+- FaceTime remote control, Apple Support screen sharing, Classroom, MDM, Universal Control and Sidecar can't serve as input from a Mac.
+- On-device app option for iOS 26+: [TouchSynthesis](https://github.com/willfaust/TouchSynthesis). Jailbreak tweaks (ZXTouch, TrollVNC) exist only for older iOS and chips; none for iOS 27.
+- Apple TV is unchanged: Companion/MRP for control, QuickTime wireless capture for the picture.

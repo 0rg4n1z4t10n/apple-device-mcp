@@ -57,6 +57,15 @@ while !argv.isEmpty {
         command = "doctor"
     case "probe-coredevice":
         command = "probe"
+    case "avc-offer":
+        // Internal: the server runs this in a child process to make a picture-stream offer.
+        do {
+            print(try AVCOffer.make().base64EncodedString())
+            exit(0)
+        } catch {
+            printErr(String(describing: error))
+            exit(2)
+        }
     case "self-check", "selfcheck":
         command = "self-check"
     case "--backend":
@@ -102,9 +111,9 @@ case "probe":
     } catch let e as CoreDeviceServiceError {
         print("CoreDeviceService answered: \(e)")
         print("Mac IPv6 interfaces: \(TunnelAddress.localIPv6().map { "\($0.name)" }.joined(separator: " "))")
-        print("Asking AVConference for a screen-sharing offer...")
+        print("Asking AVConference for a screen-sharing offer in a child process...")
         do {
-            let offer = try AVCOffer.make()
+            let offer = try AVCOffer.makeIsolated()
             print("AVConference screen-sharing offer: \(offer.count) bytes")
         } catch {
             print("AVConference screen-sharing offer failed: \(error)")

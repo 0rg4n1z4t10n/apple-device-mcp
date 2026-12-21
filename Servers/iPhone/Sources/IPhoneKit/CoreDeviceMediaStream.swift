@@ -59,6 +59,21 @@ public enum TunnelAddress {
 public enum AVCOffer {
     static let framework = "/System/Library/PrivateFrameworks/AVConference.framework/AVConference"
 
+    /// Makes the offer in a child `iphone-mcp avc-offer` process when running as the server, so a
+    /// crash inside the private framework can't take the server down.
+    public static func makeIsolated(executable: String? = Bundle.main.executablePath) throws -> Data {
+        guard let executable, URL(fileURLWithPath: executable).lastPathComponent == "iphone-mcp" else {
+            return try make()
+        }
+        let r = try ProcessRunner().run(executable, ["avc-offer"], timeout: 20)
+        let text = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard r.status == 0, let data = Data(base64Encoded: text), !data.isEmpty else {
+            let why = r.stderr.isEmpty ? "the helper ended with status \(r.status)" : r.stderr
+            throw ToolError("Couldn't create the screen-sharing offer with macOS's AVConference framework: \(why.prefix(300))")
+        }
+        return data
+    }
+
     public static func make() throws -> Data {
         guard dlopen(framework, RTLD_NOW | RTLD_GLOBAL) != nil else {
             throw ToolError("macOS's AVConference framework couldn't be loaded, so the iPhone's picture stream can't be started.")
@@ -183,7 +198,7 @@ public final class MediaStreamGate {
         hostInterface = host
         let offer: Data
         do {
-            offer = try AVCOffer.make()
+            offer = try AVCOffer.makeIsolated()
         } catch {
             throw RemoteControlUnavailable(String(describing: error))
         }

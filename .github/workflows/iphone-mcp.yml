@@ -209,7 +209,7 @@ jobs:
           BIN="$(swift build -c release --show-bin-path)/iphone-mcp"
           if ! "$BIN" probe-coredevice; then
             echo "probe failed; backtrace:"
-            lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- "$BIN" probe-coredevice || true
+            lldb --batch -o run -k "thread backtrace all" -k "quit 1" -- "$BIN" avc-offer || true
             exit 1
           fi
           "$BIN" doctor || true

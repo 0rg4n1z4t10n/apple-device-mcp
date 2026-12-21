@@ -72,7 +72,7 @@ final class DeviceHubTests: XCTestCase {
         let names = tools.map(\.name)
         XCTAssertEqual(Set(names).count, names.count, "tool names are unique")
         for n in ["list_devices", "device_details", "devicectl", "devicectl_help", "coredevice_action", "coredevice_feature",
-                  "remote", "hid_button", "quicktime_capture", "developer_disk_image", "carplay", "pair_device",
+                  "remote", "hid_button", "quicktime_capture", "developer_disk_image", "carplay", "record_screen", "pair_device",
                   "screenshot", "tap", "swipe", "type_text", "press_button", "open_app", "open_url", "clipboard",
                   "ui_tree", "read_screen", "phone_setup", "self_check", "control_status"] {
             XCTAssertTrue(names.contains(n), "missing \(n)")
@@ -137,6 +137,7 @@ final class DeviceHubTests: XCTestCase {
         XCTAssertTrue(FleetTools.isMainDisplay(main))
         XCTAssertFalse(FleetTools.isMainDisplay(car))
         XCTAssertEqual(FleetTools.displayID(car), "CAR-7")
+        XCTAssertEqual(FleetTools.displayID(["uniqueID": "U-1", "name": "CarPlay"]), "U-1")
     }
 
     /// A tiny MCP server in Python stands in for the Apple TV helper.

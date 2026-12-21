@@ -33,7 +33,7 @@ concurrency:
 jobs:
   build:
     name: Apple TV server
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 45
     defaults:
       run:

@@ -131,8 +131,8 @@ public final class FleetTools: ToolProvider {
                        Runs any Xcode devicectl command on a device and returns its JSON answer. The device is added as --device unless the command already names one or targets no device. This reaches everything devicectl does, for example: \
                        ["device","info","processes"], ["device","process","launch","com.apple.Preferences"], ["device","process","signal","--pid","123","--signal","SIGKILL"], \
                        ["device","install","app","/path/App.app"], ["device","uninstall","app","com.example.app"], ["device","copy","from","--domain-type","appDataContainer","--domain-identifier","com.example.app","--source","Documents","--destination","/tmp/out"], \
-                       ["device","orientation","set","--orientation","landscapeLeft"], ["device","simulate","location","--latitude","48.85","--longitude","2.35"], ["device","settings","appearance","--style","dark"], \
-                       ["device","profile","install","/path/p.mobileconfig"], ["device","capture","screenrecording", ...], ["device","notification","post","--name","..."], ["device","sysdiagnose"], ["device","rename","--name","..."], ["manage","pair"], ["manage","ddis","update"]. \
+                       ["device","orientation","set","landscapeLeft"], ["device","simulate","location", ...] (see devicectl_help), ["device","settings","appearance","--mode","dark","--text-size","large","--reduce-motion","on"], \
+                       ["device","profile","install","/path/p.mobileconfig"], ["device","info","displays"], ["device","notification","post","--name","..."], ["device","sysdiagnose"], ["device","rename","--name","..."], ["manage","pair"], ["manage","ddis","update"]. \
                        Use devicectl_help to see the exact options of any command on this Mac's Xcode.
                        """,
                        inputSchema: schema(["args": ["type": "array", "items": ["type": "string"], "description": "devicectl arguments, without xcrun devicectl, --device or --json-output."],
@@ -144,7 +144,7 @@ public final class FleetTools: ToolProvider {
                        inputSchema: IPhoneTools.schema(["args": ["type": "array", "items": ["type": "string"], "description": "Command path; empty for the top level."]]),
                        readOnly: true),
         ToolDefinition(name: "coredevice_action", title: "CoreDevice action",
-                       description: "Sends one CoreDevice action to the device through Xcode's CoreDeviceService, the layer under devicectl and Device Hub, and returns its output as JSON. For example com.apple.coredevice.action.capturescreenshot, com.apple.coredevice.action.displayinfo, or any action a device_details feature names. JSON maps to XPC; use {\"$uint64\":n}, {\"$data\":\"base64\"}, {\"$uuid\":\"...\"} for other types.",
+                       description: "Sends one CoreDevice action to the device through Xcode's CoreDeviceService, the layer under devicectl and Device Hub, and returns its output as JSON. For example the actions devicectl sends (devicectl --verbose shows them) or any action a device_details feature names. JSON maps to XPC; use {\"$uint64\":n}, {\"$data\":\"base64\"}, {\"$uuid\":\"...\"} for other types.",
                        inputSchema: schema(["action": s("Action identifier."), "input": ["type": "object", "description": "The action's input dictionary."],
                                             "timeout": n("Seconds, default 60.")], required: ["action"])),
         ToolDefinition(name: "coredevice_feature", title: "CoreDevice feature service",
@@ -173,6 +173,10 @@ public final class FleetTools: ToolProvider {
         ToolDefinition(name: "developer_disk_image", title: "Developer disk image",
                        description: "Shows the developer services the device's developer disk image offers, and with mount: true mounts or updates Xcode's disk image on it, as Xcode does when it connects. Device Hub's input and picture services come from Xcode 27's image.",
                        inputSchema: schema(["mount": b("Mount or update the disk image first. Default false.")])),
+        ToolDefinition(name: "record_screen", title: "Record the screen",
+                       description: "Records a device's screen to an MP4 file on this Mac through Device Hub (devicectl capture screenrecording, Xcode 27), for any device whose disk image offers screen capture. Returns the file's path. Only the primary display can be recorded.",
+                       inputSchema: schema(["seconds": n("How long to record, 1 to 600. Default 10."),
+                                            "path": s("Where to save the .mp4. Default ~/Movies/apple-device-mcp/<device> <time>.mp4.")])),
         ToolDefinition(name: "carplay", title: "CarPlay display",
                        description: "The CarPlay screen of an iPhone connected to a car or CarPlay unit (Device Hub supports CarPlay for iPhones on a USB cable). action: displays (the iPhone's displays, CarPlay included, from devicectl), screenshot (the CarPlay display; needs Xcode 27's capture with a display option), open_url (opens a link or app on the CarPlay display). Input on the CarPlay display goes through coredevice_feature with the digitizer feature's target set to the display. Untested on a real car.",
                        inputSchema: schema(["action": ["type": "string", "enum": ["displays", "screenshot", "open_url"], "description": "Default displays."],
@@ -224,6 +228,7 @@ public final class FleetTools: ToolProvider {
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
                 return .text(try devicectl.ddiServices(device: d, mount: try args.bool("mount") ?? false).jsonString(pretty: true))
             case "carplay": return try await carPlay(args)
+            case "record_screen": return try recordScreen(args)
             case "pair_device":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
                 let unpair = try args.bool("unpair") ?? false
@@ -464,6 +469,28 @@ public final class FleetTools: ToolProvider {
         }
     }
 
+    func recordScreen(_ args: Args) throws -> ToolResult {
+        let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
+        let seconds = min(max(try args.double("seconds") ?? 10, 1), 600)
+        let path: String
+        if let p = try args.string("path") {
+            path = (p as NSString).expandingTildeInPath
+        } else {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+            let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/apple-device-mcp")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            path = dir.appendingPathComponent("\(d.name) \(f.string(from: Date())).mp4").path
+        }
+        let r = try devicectl.runAny(["device", "capture", "screenrecording", "--device", d.identifier, "--destination", path,
+                                      "--duration", String(Int(seconds.rounded()))], timeout: seconds + 90, json: true)
+        guard r.status == 0, FileManager.default.fileExists(atPath: path) else {
+            throw ToolError("devicectl couldn't record \(d.name)'s screen: \((r.stderr.isEmpty ? r.stdout : r.stderr).prefix(800))")
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+        return .text("Recorded \(Int(seconds)) s of \(d.name)'s screen to \(path) (\(size / 1024) KB).")
+    }
+
     // MARK: CarPlay and other secondary displays
 
     /// devicectl's `device info displays` answer.
@@ -477,7 +504,7 @@ public final class FleetTools: ToolProvider {
 
     /// A display's identifier as devicectl names it, from the fields devicectl uses.
     static func displayID(_ j: JSONValue) -> String? {
-        for k in ["identifier", "displayIdentifier", "uuid", "displayID", "id", "name"] {
+        for k in ["uniqueID", "uniqueId", "displayUniqueID", "identifier", "displayIdentifier", "uuid", "displayID", "id", "name"] {
             if let s = j[k]?.stringValue { return s }
             if let i = j[k]?.intValue { return String(i) }
         }
@@ -493,7 +520,9 @@ public final class FleetTools: ToolProvider {
     func displayOption(_ command: [String]) -> String? {
         guard let r = try? devicectl.runAny(command + ["--help"], timeout: 30, json: false) else { return nil }
         let help = r.stdout + r.stderr
-        for opt in ["--display-id", "--display-identifier", "--display"] where help.contains(opt) { return opt }
+        for opt in ["--display-unique-id", "--display-id", "--display-identifier", "--display "] where help.contains(opt) {
+            return opt.trimmingCharacters(in: .whitespaces)
+        }
         return nil
     }
 

@@ -1,6 +1,7 @@
 # Builds and tests the iPhone MCP server on GitHub's macOS runners.
 # The release workflow calls this with `uses: ./.github/workflows/iphone-mcp.yml` and a version;
-# it uploads the PKG and zip as the artifact named "iphone-mcp".
+# the release files end up in one artifact named "iphone-mcp": the PKG, the bare binary zip, and
+# an unsigned WebDriverAgent runner with its re-sign script.
 name: iphone-mcp
 
 on:
@@ -83,6 +84,60 @@ jobs:
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
-          name: iphone-mcp
+          name: iphone-mcp-part-server
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
+
+  # Unsigned WebDriverAgent runner for real iPhones (appium/WebDriverAgent, BSD-3-Clause).
+  # Optional: if it fails, the release still ships the server.
+  wda:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch WebDriverAgent source (latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)"
+          echo "WebDriverAgent $tag"
+          git clone --depth 1 --branch "$tag" https://github.com/appium/WebDriverAgent.git "$RUNNER_TEMP/WebDriverAgent"
+          echo "$tag" > "$RUNNER_TEMP/wda-version.txt"
+
+      - name: Build unsigned runner
+        run: |
+          Servers/iPhone/scripts/build-wda.sh "$RUNNER_TEMP/WebDriverAgent" "$RUNNER_TEMP/wda-dist"
+          cp Servers/iPhone/scripts/resign-wda.sh "$RUNNER_TEMP/wda-dist/"
+          cp "$RUNNER_TEMP/WebDriverAgent/LICENSE" "$RUNNER_TEMP/wda-dist/WebDriverAgent-LICENSE.txt"
+          cp "$RUNNER_TEMP/wda-version.txt" "$RUNNER_TEMP/wda-dist/WebDriverAgent-version.txt"
+          unzip -l "$RUNNER_TEMP/wda-dist/WebDriverAgentRunner-unsigned.zip" | tail -3
+
+      - name: Check the re-sign script with an ad-hoc identity
+        run: |
+          # No provisioning profile on CI: check the script parses and the bundle can be signed ad hoc.
+          bash -n Servers/iPhone/scripts/resign-wda.sh
+          d="$(mktemp -d)" && cd "$d"
+          ditto -x -k "$RUNNER_TEMP/wda-dist/WebDriverAgentRunner-unsigned.zip" .
+          codesign --force --deep --sign - WebDriverAgentRunner-Runner.app
+          codesign --verify --deep --strict WebDriverAgentRunner-Runner.app
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' WebDriverAgentRunner-Runner.app/Info.plist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iphone-mcp-part-wda
+          path: ${{ runner.temp }}/wda-dist/*
+          if-no-files-found: error
+
+  artifact:
+    needs: [build, wda]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge release files into one artifact
+        uses: actions/upload-artifact/merge@v4
+        with:
+          name: iphone-mcp
+          pattern: iphone-mcp-part-*
+          delete-merged: true

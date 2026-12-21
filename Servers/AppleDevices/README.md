@@ -15,6 +15,11 @@ Mac window. Each call goes to the best route for that device's platform and fall
 | **QuickTime-style capture** (CoreMediaIO) | Live picture with no Developer Mode | Any screen macOS offers, as QuickTime's New Movie Recording does: iPhone and iPad on USB, Apple TV on the network | Camera permission for the app running the server |
 | **Remote protocol** (the Remote app's, through pyatv) | Siri Remote buttons, text entry, apps, playback, power, volume, accounts | Apple TV (also HomePod and other AirPlay devices pyatv supports) | Pairing with `appletv_pair_start` and a PIN |
 
+Booted **simulators** (iPhone, iPad, Apple TV, Apple Watch, Vision Pro) show up as devices too:
+screenshots, recordings, apps, links and the clipboard go through `simctl`, and touches, Siri Remote
+buttons and the element tree through WebDriverAgent running in the simulator (port 8100, or
+`--wda-url`).
+
 The Remote protocol, the Apple TV's own developer tunnel and its wireless capture come from the
 Apple TV helper, a self-contained program inside the package, offered as `appletv_*` tools.
 
@@ -93,15 +98,28 @@ developer pairing records) in `~/Library/Application Support/apple-device-mcp`, 
 | `--no-appletv-helper` | `APPLE_DEVICE_MCP_APPLETV_HELPER=off` | helper on |
 | | `APPLETV_MCP_*` | the helper's own settings (see Servers/AppleTV/README.md) |
 
-## Limits and untested parts
+## What is tested, and what only a real device can prove
 
-Nothing here has run on real hardware yet; CI covers the build, the MCP layer, an iOS Simulator
-end to end through WebDriverAgent, the Apple TV helper against pyatv's fake Apple TV, and that
-CoreDevice loads on a macOS 27 / Xcode 27 runner.
+CI on GitHub's macOS runners, for every release:
 
-- Device Hub on Apple TV, Apple Watch, Vision Pro and HomeView: which features each OS offers is
-  read from the device (`device_details`); the Siri Remote HID codes, Watch buttons, CarPlay
-  display options and HomeView's platform name are unverified.
+- **iPhone and iPad simulators**, end to end through the server and WebDriverAgent: devices found,
+  screenshots, element tree, opening Settings and General, scrolling, OCR, typing into search,
+  quitting apps, links, clipboard, recordings, Home button, alerts.
+- **Apple TV simulator** with WebDriverAgent's tvOS runner: Siri Remote d-pad, select, hold, menu,
+  TV button, element tree, apps, OCR, recordings.
+- **Apple Watch and Vision Pro simulators**: screenshots, apps, OCR, clipboard and links on Vision
+  Pro, recordings, and clean refusals for input they can't take.
+- **A stand-in Device Hub** (a fake `devicectl` with an iPhone, iPad, Apple TV, Watch, Vision Pro,
+  HomeView and a CarPlay display): every real-device route, the exact devicectl commands sent, and
+  that Device Hub input without a device fails with a reason instead of hanging.
+- The Apple TV helper against pyatv's fake Apple TV (Remote protocol), the CoreDevice plumbing on a
+  macOS 27 / Xcode 27 runner, unit tests, and the installed package.
+
+Only real hardware can prove: Device Hub input (touches, keys, Siri Remote and Watch buttons),
+which features each OS actually offers, the picture stream iOS needs for touches, CarPlay display
+ids, HomeView's platform name, and QuickTime-style capture (CI has no devices to capture).
+The runners' simulators run OS 26.5; Device Hub itself needs OS 27.
+
 - iPhone touches on iOS 27 need the Device Hub picture stream held open; the phone shows that the
   Mac is controlling it and blocks camera and microphone apps meanwhile.
 - iOS 26 and earlier mostly refuse Device Hub input; WebDriverAgent covers them.
@@ -114,6 +132,8 @@ cd Servers/AppleDevices
 swift test
 scripts/build-pkg.sh 0.0.1 /tmp/dist path/to/appletv-mcp-0.0.1-macos-arm64.tar.gz
 python3 scripts/smoke_test.py .build/release/apple-device-mcp
+python3 scripts/e2e_fake_devicehub.py .build/release/apple-device-mcp      # stand-in Device Hub
+python3 scripts/boot_simulator.py Watch && python3 scripts/e2e_fleet_simulators.py .build/release/apple-device-mcp
 ```
 
 CI: `.github/workflows/apple-device-mcp.yml` (calls `appletv-mcp.yml` for the helper, whose Python

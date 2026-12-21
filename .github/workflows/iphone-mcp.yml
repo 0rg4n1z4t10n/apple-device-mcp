@@ -30,7 +30,7 @@ permissions:
 concurrency:
   # When called by the release workflow, each call is its own group so release runs don't cancel each other.
   group: iphone-mcp-${{ github.ref }}-${{ inputs.version && github.run_id || 'ci' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ !inputs.version }}
 
 jobs:
   build:

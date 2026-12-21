@@ -4,12 +4,9 @@
 # an unsigned WebDriverAgent runner with its re-sign script.
 name: iphone-mcp
 
+# Pushes to main are covered by the release workflow, which calls this one; a push trigger here
+# would run every job twice and queue behind itself on the shared macOS runners.
 on:
-  push:
-    branches: [main, master]
-    paths:
-      - "Servers/iPhone/**"
-      - ".github/workflows/iphone-mcp.yml"
   pull_request:
     paths:
       - "Servers/iPhone/**"
@@ -204,6 +201,8 @@ jobs:
 
       - name: Probe CoreDevice
         if: always()
+        # A VM without a phone can't prove the private frameworks work; report, don't block releases.
+        continue-on-error: true
         run: |
           swift build -c release
           BIN="$(swift build -c release --show-bin-path)/iphone-mcp"

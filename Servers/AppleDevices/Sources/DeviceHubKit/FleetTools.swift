@@ -19,8 +19,8 @@ public final class FleetTools: ToolProvider {
     public let appleTV: ChildMCP?
     private let lock = NSLock()
     private var perDevice: [String: IPhoneTools] = [:]
-    /// Lets tests swap the per-device touch tool set.
-    public var makeTouchTools: (ServerConfig) -> IPhoneTools = { IPhoneTools(config: $0) }
+    /// Makes the per-device touch tool set (tests can swap it). It shares this server's devicectl.
+    public var makeTouchTools: (ServerConfig) -> IPhoneTools
 
     public let simctl: Simctl?
     private var wdaClients: [String: WDADriver] = [:]
@@ -31,6 +31,7 @@ public final class FleetTools: ToolProvider {
         self.simctl = simctl
         self.router = DeviceRouter(devicectl: devicectl, simctl: simctl)
         self.appleTV = appleTV
+        self.makeTouchTools = { IPhoneTools(config: $0, devicectl: devicectl) }
     }
 
     /// Where WebDriverAgent answers for simulators: the given URL, else its default port (a

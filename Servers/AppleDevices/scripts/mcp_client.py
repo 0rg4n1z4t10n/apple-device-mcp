@@ -25,7 +25,8 @@ class Client:
         assert msg["id"] == self.next_id, msg
         return msg
 
-    def call(self, name, **args):
+    def call(self, name, /, **args):
+        # Positional-only, so a tool argument may itself be called "name".
         t = time.time()
         r = self.rpc("tools/call", {"name": name, "arguments": args})
         if "error" in r:

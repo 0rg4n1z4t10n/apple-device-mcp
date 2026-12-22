@@ -853,7 +853,7 @@ public final class FleetTools: ToolProvider {
         var out: [ToolContent] = []
         for b in buttons {
             var a: [String: JSONValue] = ["button": .string(b), "action": .string(action)]
-            if let n = device?.name ?? query { a["device"] = .string(n) }
+            if let n = try device?.name ?? args.string("device") { a["device"] = .string(n) }
             let r = appleTV.call("press", arguments: a)
             if r.isError { return ToolResult(content: r.content + [.text(why)], isError: true) }
             out.append(contentsOf: r.content)

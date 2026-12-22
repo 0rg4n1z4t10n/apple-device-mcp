@@ -385,6 +385,16 @@ class RemoteManager:
                 session.handler.pin(pin.strip())
             await session.handler.finish()
             paired = session.handler.has_paired
+        except Exception as e:  # noqa: BLE001
+            text = str(e).lower()
+            if "not connected" in text or "connection" in text and ("lost" in text or "closed" in text):
+                raise RemoteError(
+                    f"The Apple TV ended the pairing before the PIN arrived ({type(e).__name__}: {e}). That happens when its "
+                    "PIN screen is closed, for example with Back on the remote. Run pair_start again and send the new PIN."
+                ) from e
+            if "authentication" in text or isinstance(e, exceptions.AuthenticationError):
+                raise RemoteError(f"The Apple TV turned the PIN down ({e}). Run pair_start again and send the PIN it shows.") from e
+            raise
         finally:
             await session.handler.close()
             self._pairing = None

@@ -222,7 +222,12 @@ async def press(
         raise ValueError("repeat must be between 1 and 50")
     chosen = (route or CONTROL_ROUTE).lower()
     if chosen == "auto":
-        chosen = "xcode" if name in HID_BUTTONS and await _device_hub_ready() else "remote"
+        # A Remote-protocol pairing is the route the user set up for this TV: use it first. Device
+        # Hub's HID service (which only ever reaches an Apple TV) when the TV isn't paired that way.
+        if await _remote_paired(device):
+            chosen = "remote"
+        else:
+            chosen = "xcode" if name in HID_BUTTONS and await _device_hub_ready() else "remote"
         if chosen == "xcode":
             try:
                 return await _press_hid(name, action, repeat, delay)
@@ -252,6 +257,15 @@ async def _press_hid(name: str, action: str, repeat: int, delay: float) -> str:
         if i + 1 < repeat:
             await asyncio.sleep(delay)
     return f"Pressed {name} via Device Hub" + (f" ({action})" if action != "single" else "") + (f" x{repeat}" if repeat > 1 else "")
+
+
+async def _remote_paired(device: Optional[str]) -> bool:
+    """Whether this Mac holds Companion (or MRP) credentials for the Apple TV."""
+    try:
+        conf = await remote.resolve(device)
+    except Exception:  # noqa: BLE001
+        return False
+    return any(s.credentials for s in conf.services if s.protocol.name.lower() in ("companion", "mrp"))
 
 
 @tool()

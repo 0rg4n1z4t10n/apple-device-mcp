@@ -817,6 +817,21 @@ public final class FleetTools: ToolProvider {
             }
             return try await afterRemote(.text("Pressed \(buttons.joined(separator: ", ")) on \(d.name) through WebDriverAgent."), d, args)
         }
+        // The TV's Device Hub link is down (an idle Apple TV): its Remote pairing answers at once,
+        // so try that first, then bring the link up for Device Hub.
+        if let d = device, d.devicePlatform == .tvOS, !d.isConnected, let appleTV, appleTV.isInstalled {
+            var out: [ToolContent] = []
+            var failed: ToolResult?
+            for (i, b) in buttons.enumerated() {
+                let r = appleTV.call("press", arguments: ["button": .string(b), "action": .string(action), "route": "remote", "device": .string(d.name)])
+                if r.isError { failed = r; break }
+                out.append(contentsOf: r.content)
+                if i + 1 < buttons.count { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
+            }
+            if failed == nil { return try await afterRemote(ToolResult(content: out + [.text("(Remote protocol)")]), d, args) }
+            if !out.isEmpty { return ToolResult(content: out + (failed?.content ?? []), isError: true) }
+            why = "Remote protocol: \(failed?.textContent.prefix(300) ?? "")"
+        }
         if let d = device, d.devicePlatform == .tvOS, CoreDeviceRequests.frameworkAvailable {
             do {
                 for (i, b) in buttons.enumerated() {
@@ -829,7 +844,7 @@ public final class FleetTools: ToolProvider {
                 }
                 return try await afterRemote(.text("Pressed \(buttons.joined(separator: ", ")) on \(d.name) through Device Hub."), d, args)
             } catch {
-                why = "Device Hub: \(error)"
+                why = (why.isEmpty ? "" : why + " ") + "Device Hub: \(error)"
             }
         }
         guard let appleTV, appleTV.isInstalled else {

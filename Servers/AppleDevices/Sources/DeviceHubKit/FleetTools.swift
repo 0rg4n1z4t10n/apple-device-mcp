@@ -373,7 +373,7 @@ public final class FleetTools: ToolProvider {
         case "type_text":
             let text = try args.requireString("text") + ((try args.bool("submit") ?? false) ? "\n" : "")
             do {
-                let n = try CoreDeviceRequests.typeText(deviceIdentifier: d.identifier, text: text)
+                let n = try withLink(d) { try CoreDeviceRequests.typeText(deviceIdentifier: d.identifier, text: text) }
                 return .text("Typed \(n) characters on \(d.name) through Device Hub's keyboard.")
             } catch {
                 if platform == .tvOS, let r = appleTVFallback(short: short, arguments: arguments, deviceName: d.name), !r.isError { return r }
@@ -389,7 +389,7 @@ public final class FleetTools: ToolProvider {
             guard let (page, code) = map[button.lowercased()] ?? Self.tvButtons[button.lowercased()] else {
                 throw ToolError("Unknown button \(button) for \(platform.rawValue); use hid_button with a usage page and code.")
             }
-            try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: page, usageCode: code, hold: 0.08)
+            try withLink(d) { try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: page, usageCode: code, hold: 0.08) }
             return .text("Pressed \(button) on \(d.name).")
         case "open_app", "list_apps", "close_app", "open_url", "clipboard", "wait":
             // devicectl-based; the per-device tool set works on any platform for these.
@@ -442,6 +442,19 @@ public final class FleetTools: ToolProvider {
             return .text(JSONValue.object(o).jsonString(pretty: true))
         default:
             throw ToolError("\(short) needs a touch screen (iPhone or iPad); \(d.name) is \(platform.rawValue). Use screenshot, \(platform == .tvOS ? "remote, " : "")press_button, hid_button, type_text or coredevice_feature instead.")
+        }
+    }
+
+    /// Runs a Device Hub request, and when the device's developer link (tunnel) is down,
+    /// brings it up through devicectl and tries once more.
+    func withLink<T>(_ d: DeviceInfo, _ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch {
+            let text = String(describing: error).lowercased()
+            guard text.contains("connectivity") || text.contains("4000") || text.contains("tunnel") || text.contains("not connected") else { throw error }
+            devicectl.warmUp(device: d)
+            return try body()
         }
     }
 
@@ -788,10 +801,14 @@ public final class FleetTools: ToolProvider {
         guard !buttons.isEmpty else { throw ToolError("buttons must list at least one button.") }
         let action = try args.string("action") ?? "single"
         let delay = min(max(try args.double("delay") ?? 0.3, 0), 5)
-        let query = try args.string("device") ?? baseConfig.defaultDevice
+        // With no device named, the remote means the one Apple TV, never another device.
+        let query = try args.string("device") ?? "tvOS"
         var device: DeviceInfo?
         var why = ""
         do { device = try router.resolve(query) } catch { why = String(describing: error) }
+        if let d = device, d.devicePlatform != .tvOS {
+            throw ToolError("\(d.name) is \(d.devicePlatform.rawValue), not an Apple TV, so nothing was pressed. Use press_button for its buttons.")
+        }
         if let d = device, d.isSimulator {
             let w = wda(simulatorWDA)
             for (i, b) in buttons.enumerated() {
@@ -806,7 +823,7 @@ public final class FleetTools: ToolProvider {
                     guard let (page, code) = Self.tvButtons[b] else { throw ToolError("Device Hub has no mapping for \(b).") }
                     let presses = action == "double" ? 2 : 1
                     for _ in 0..<presses {
-                        try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: page, usageCode: code, hold: action == "hold" ? 1.0 : 0.06)
+                        try withLink(d) { try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: page, usageCode: code, hold: action == "hold" ? 1.0 : 0.06) }
                     }
                     if i + 1 < buttons.count { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
                 }

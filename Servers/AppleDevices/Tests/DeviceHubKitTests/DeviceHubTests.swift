@@ -57,7 +57,9 @@ final class DeviceHubTests: XCTestCase {
 
     func testPick() throws {
         let d = try devices()
-        XCTAssertEqual(try DeviceRouter.pick(d, query: nil).identifier, "PHONE-1") // the only connected one
+        // Several real devices paired: with none named, nothing is picked, even if only one is
+        // connected right now (a call meant for an idle Apple TV must not land on the iPhone).
+        XCTAssertThrowsError(try DeviceRouter.pick(d, query: nil))
         XCTAssertEqual(try DeviceRouter.pick(d, query: "living").identifier, "TV-1")
         XCTAssertEqual(try DeviceRouter.pick(d, query: "tvOS").identifier, "TV-1")
         XCTAssertEqual(try DeviceRouter.pick(d, query: "00008120-BBB").identifier, "PAD-1")

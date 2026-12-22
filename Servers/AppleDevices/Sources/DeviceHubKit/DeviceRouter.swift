@@ -146,11 +146,15 @@ public final class DeviceRouter {
             throw NotFound(query: q, known: devices.map(\.name))
         }
         if devices.count == 1 { return devices[0] }
-        let connected = devices.filter(\.isConnected)
-        if connected.count == 1 { return connected[0] }
-        // A real device is what people mean when they don't say: simulators only when named.
-        let real = connected.filter { !$0.isSimulator }
+        // With no device named, pick only when there is no doubt: the one real device paired
+        // (a paired device whose link is down still counts, so a call meant for an idle Apple TV
+        // never lands on a connected iPhone), else the one running simulator.
+        let real = devices.filter { !$0.isSimulator }
         if real.count == 1 { return real[0] }
+        if real.isEmpty {
+            let running = devices.filter(\.isConnected)
+            if running.count == 1 { return running[0] }
+        }
         if devices.isEmpty {
             throw NotFound(query: nil, known: [])
         }

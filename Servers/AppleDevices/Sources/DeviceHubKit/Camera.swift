@@ -82,11 +82,13 @@ extension FleetTools {
         // control: end that control, and lock the phone if it is unlocked (unless told not to).
         var notes: [String] = []
         var name = try args.string("camera")
-        if let query = try args.string("device") ?? (name == nil ? "iOS" : nil), let d = try? router.resolve(query), d.devicePlatform == .iOS {
+        let lockFirst = try args.bool("lock") ?? true
+        let deviceArg = try args.string("device")
+        if let query = deviceArg ?? (name == nil ? "iOS" : nil), let d = try? router.resolve(query), d.devicePlatform == .iOS {
             name = name ?? d.name
             if !d.isSimulator {
                 touchTools(for: d).releaseControl()
-                if (try args.bool("lock") ?? true), isLocked(d) == false {
+                if lockFirst, isLocked(d) == false {
                     try? withLink(d) { try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: 0x0C, usageCode: 0x30, hold: 0.08) }
                     try await Task.sleep(nanoseconds: 2_000_000_000)
                     notes.append("I locked \(d.name) for Continuity Camera; unlock it to control it through Device Hub again.")
@@ -108,8 +110,10 @@ extension FleetTools {
         var cmd = [action, "--file", path]
         if let name { cmd += ["--device", name] }
         if action != "photo" { cmd += ["--seconds", String(seconds)] }
-        if (try args.bool("desk_view") ?? false) && action != "audio" { cmd.append("--desk-view") }
-        if action == "video" && !(try args.bool("audio") ?? true) { cmd.append("--no-audio") }
+        let deskView = try args.bool("desk_view") ?? false
+        let withAudio = try args.bool("audio") ?? true
+        if deskView && action != "audio" { cmd.append("--desk-view") }
+        if action == "video" && !withAudio { cmd.append("--no-audio") }
         let j = try ContinuityCamera.run(cmd, timeout: (action == "photo" ? 0 : seconds) + 120)
         var content: [ToolContent] = []
         if action == "photo", let preview = Self.preview(path) {

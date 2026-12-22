@@ -24,22 +24,30 @@ public struct TextItem: Equatable, Sendable {
 public enum TextRecognizer {
     /// Runs Apple's on-device OCR. Boxes are scaled into a `space`-sized coordinate system.
     public static func recognize(_ image: CGImage, space: Size, fast: Bool = false, languages: [String] = []) throws -> [TextItem] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = fast ? .fast : .accurate
-        request.usesLanguageCorrection = !fast
-        if !languages.isEmpty { request.recognitionLanguages = languages }
-        do {
-            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        } catch {
-            // Machines without a usable GPU or Neural Engine (some VMs) can still run it on the CPU.
-            useCPUOnly(request)
+        // Vision can fail on some Macs and VMs (no usable GPU or Neural Engine, or a model that
+        // won't load), so step down: default devices, CPU only, the fast recognizer, an older
+        // revision. The first that works answers.
+        var errors: [String] = []
+        var observations: [VNRecognizedTextObservation]?
+        let attempts: [(cpu: Bool, fast: Bool, revision: Int?)] = [(false, fast, nil), (true, fast, nil), (true, true, nil), (true, true, VNRecognizeTextRequestRevision2)]
+        for a in attempts where observations == nil {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = a.fast ? .fast : .accurate
+            request.usesLanguageCorrection = !a.fast
+            if let r = a.revision, VNRecognizeTextRequest.supportedRevisions.contains(r) { request.revision = r }
+            if !languages.isEmpty { request.recognitionLanguages = languages }
+            if a.cpu { useCPUOnly(request) }
             do {
                 try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                observations = request.results ?? []
             } catch {
-                throw ToolError("Text recognition failed: \(error.localizedDescription)")
+                let ns = error as NSError
+                errors.append("\(a.cpu ? "cpu" : "default")\(a.fast ? "/fast" : "")\(a.revision.map { "/rev\($0)" } ?? ""): \(ns.domain) \(ns.code) \(ns.localizedDescription)")
             }
         }
-        let observations = request.results ?? []
+        guard let observations else {
+            throw ToolError("Text recognition failed on this Mac (\(errors.joined(separator: "; "))).")
+        }
         let items = observations.compactMap { obs -> TextItem? in
             guard let candidate = obs.topCandidates(1).first else { return nil }
             let b = obs.boundingBox // normalized, bottom-left origin

@@ -53,7 +53,7 @@ DISPLAYS = [{"uniqueID": "MAIN-1", "name": "Built-in", "isMain": True, "width": 
             {"uniqueID": "CARPLAY-7", "name": "CarPlay", "isMain": False, "width": 1920, "height": 720}]
 
 
-def png(width=8, height=8):
+def png(width=320, height=200):
     raw = b"".join(b"\x00" + b"\x80\x80\xff" * width for _ in range(height))
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)

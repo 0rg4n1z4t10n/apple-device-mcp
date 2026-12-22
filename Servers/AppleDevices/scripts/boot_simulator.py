@@ -25,11 +25,16 @@ if not runtimes:
     print(f"no {PLATFORM} runtime installed", file=sys.stderr)
     sys.exit(2)
 rt = runtimes[-1]
-devices = [d for d in data["devices"].get(rt["identifier"], []) if d.get("isAvailable") and d["name"].startswith(NAME)]
-if devices:
+# Devices with more than one screen (a foldable such as iPhone Duo) come last: the tests drive one
+# screen. The server itself handles them (it picks the primary display).
+MULTI = ("Duo", "Fold", "Flip")
+def plain_first(items):
+    return sorted(items, key=lambda x: any(m in x["name"] for m in MULTI))
+devices = plain_first([d for d in data["devices"].get(rt["identifier"], []) if d.get("isAvailable") and d["name"].startswith(NAME)])
+if devices and not any(m in devices[0]["name"] for m in MULTI):
     udid = devices[0]["udid"]
 else:
-    types = [t for t in rt.get("supportedDeviceTypes", []) if t["name"].startswith(NAME)]
+    types = plain_first([t for t in rt.get("supportedDeviceTypes", []) if t["name"].startswith(NAME)])
     if not types:
         print(f"no {NAME} device type for {rt['name']}", file=sys.stderr)
         sys.exit(2)

@@ -277,4 +277,17 @@ final class DeviceHubTests: XCTestCase {
         XCTAssertTrue(stopped.isError)
         XCTAssertTrue("\(stopped)".contains("simulator that isn"), "\(stopped)")
     }
+
+    /// A foldable simulator (two screens) makes simctl ask which display; the primary one is used.
+    func testSimulatorPrimaryDisplay() {
+        let msg = """
+            simctl io X failed: An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=22):
+            Cannot choose between 2 displays. Specify one with --display:
+                --display=3  LCD-1 (primary-1) 2007x2853
+                --display=1  LCD (primary) 1398x2034
+            Invalid argument
+            """
+        XCTAssertEqual(Simctl.primaryDisplayOption(msg), "--display=1")
+        XCTAssertNil(Simctl.primaryDisplayOption("simctl io X failed: code=60"))
+    }
 }

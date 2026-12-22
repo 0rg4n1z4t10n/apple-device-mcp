@@ -63,20 +63,55 @@ public final class Simctl {
         return out.sorted { $0.name < $1.name }
     }
 
+    /// A simulator with more than one screen (a foldable) makes `simctl io` ask which display;
+    /// this reads the primary one's option from that answer, like "--display=1".
+    public static func primaryDisplayOption(_ message: String) -> String? {
+        guard message.contains("Cannot choose between") else { return nil }
+        var first: String?
+        for line in message.components(separatedBy: "\n") {
+            guard let r = line.range(of: "--display=") else { continue }
+            let opt = String(line[r.lowerBound...].prefix { !$0.isWhitespace })
+            if first == nil { first = opt }
+            if line.contains("(primary)") { return opt }
+        }
+        return first
+    }
+
+    /// Runs `simctl io UDID <rest>`, naming the primary display when the simulator has several.
+    func io(_ udid: String, _ rest: [String], timeout: TimeInterval) throws {
+        do {
+            _ = try run(["io", udid] + rest, timeout: timeout)
+        } catch let e as ToolError {
+            guard let opt = Self.primaryDisplayOption(e.message) else { throw e }
+            // The option belongs to the operation: `io UDID screenshot --display=N FILE`.
+            _ = try run(["io", udid, rest[0], opt] + rest.dropFirst(), timeout: timeout)
+        }
+    }
+
     public func screenshot(_ udid: String) throws -> Data {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("apple-device-mcp-sim-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tmp) }
         // A simulator that just booted can take over a minute for its first frame; try twice.
         do {
-            _ = try run(["io", udid, "screenshot", "--type=png", tmp.path], timeout: 90)
+            try io(udid, ["screenshot", "--type=png", tmp.path], timeout: 90)
         } catch {
-            _ = try run(["io", udid, "screenshot", "--type=png", tmp.path], timeout: 120)
+            try io(udid, ["screenshot", "--type=png", tmp.path], timeout: 120)
         }
         guard let data = try? Data(contentsOf: tmp), !data.isEmpty else { throw ToolError("simctl saved no screenshot.") }
         return data
     }
 
-    public func openURL(_ udid: String, _ url: String) throws { _ = try run(["openurl", udid, url]) }
+    /// Opens a link; CoreSimulator sometimes times out (ETIMEDOUT) while a simulator is busy.
+    public func openURL(_ udid: String, _ url: String) throws {
+        var last: Error?
+        for attempt in 0..<3 {
+            do { _ = try run(["openurl", udid, url], timeout: 90); return } catch let e as ToolError where e.message.contains("code=60") {
+                last = e
+                Thread.sleep(forTimeInterval: Double(attempt + 1) * 2)
+            }
+        }
+        throw last ?? ToolError("simctl couldn't open \(url).")
+    }
     public func launch(_ udid: String, _ bundleId: String) throws { _ = try run(["launch", udid, bundleId]) }
     /// Quits an app; an app that isn't running (ESRCH) counts as quit.
     public func terminate(_ udid: String, _ bundleId: String) throws {
@@ -125,11 +160,22 @@ public final class Simctl {
 
     /// Records the screen for `seconds` to an .mp4 (simctl io recordVideo, stopped with Ctrl-C).
     /// The clock starts once simctl says the recording started, which can take a few seconds.
+    /// Records the simulator's screen. simctl sometimes never starts recording on a simulator that
+    /// is still settling (seen on visionOS), so a recording that saved nothing is tried once more.
     public func record(_ udid: String, seconds: Double, to path: String) throws {
+        do {
+            try recordOnce(udid, seconds: seconds, to: path)
+        } catch {
+            Thread.sleep(forTimeInterval: 2)
+            try recordOnce(udid, seconds: seconds, to: path)
+        }
+    }
+
+    func recordOnce(_ udid: String, seconds: Double, to path: String, display: String? = nil) throws {
         try? FileManager.default.removeItem(atPath: path)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: xcrun)
-        p.arguments = ["simctl", "io", udid, "recordVideo", "--codec=h264", "--force", path]
+        p.arguments = ["simctl", "io", udid, "recordVideo"] + (display.map { [$0] } ?? []) + ["--codec=h264", "--force", path]
         let err = Pipe()
         p.standardOutput = FileHandle.nullDevice
         p.standardError = err
@@ -142,7 +188,7 @@ public final class Simctl {
         let started = Started()
         err.fileHandleForReading.readabilityHandler = { h in started.add(h.availableData) }
         try p.run()
-        let startDeadline = Date().addingTimeInterval(20)
+        let startDeadline = Date().addingTimeInterval(40)
         while !started.started && p.isRunning && Date() < startDeadline { Thread.sleep(forTimeInterval: 0.1) }
         Thread.sleep(forTimeInterval: seconds)
         p.interrupt()
@@ -152,6 +198,9 @@ public final class Simctl {
         err.fileHandleForReading.readabilityHandler = nil
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
         guard size > 0 else {
+            if display == nil, let opt = Self.primaryDisplayOption(started.text) {
+                return try recordOnce(udid, seconds: seconds, to: path, display: opt)
+            }
             throw ToolError("simctl saved no recording. \(started.text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(400))")
         }
     }

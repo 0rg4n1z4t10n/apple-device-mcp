@@ -37,6 +37,17 @@ jobs:
     uses: ./.github/workflows/apple-device-mcp.yml
     with:
       version: ${{ needs.version.outputs.version }}
+      mode: build
+
+  # The simulator and Xcode 27 checks run for every release too, but don't hold it back: GitHub's
+  # Mac runners are often short, and these jobs only check, they make no release file.
+  simulator-tests:
+    name: Simulator tests
+    needs: [version]
+    uses: ./.github/workflows/apple-device-mcp.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      mode: tests
 
   release:
     name: Publish release

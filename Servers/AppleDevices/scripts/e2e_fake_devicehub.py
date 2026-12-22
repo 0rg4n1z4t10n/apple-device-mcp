@@ -52,7 +52,7 @@ c.check(not r["isError"] and '"text"' in t[0], "read_screen on a watch (OCR of t
 
 r, t, _ = c.call("record_screen", device="Fake Apple TV", seconds=2, path=os.path.join(tmp, "tv.mp4"))
 c.check(not r["isError"] and os.path.exists(os.path.join(tmp, "tv.mp4")), "record_screen on Apple TV")
-c.check(sent("screenrecording", "--duration", "2"), "record_screen passes --duration")
+c.check(sent("screen-recording", "--duration", "2"), "record_screen uses the capture command this Xcode names, with --duration")
 
 r, t, _ = c.call("carplay", device="Fake iPhone")
 c.check(not r["isError"] and "CARPLAY-7" in t[0], "carplay lists the CarPlay display")
@@ -92,4 +92,12 @@ for name, args in [("swipe", dict(device="Fake Watch", from_x=1, from_y=1, to_x=
 
 r, t, _ = c.call("list_devices", include_capture=False)
 c.check(not r["isError"], "server still answers after the failures")
+# Two devices paired: an Apple TV tool never acts on the iPhone, and takes list_devices ids.
+r, t, _ = c.call("appletv_status", device="PHONE")
+c.check(r["isError"] and "not an Apple TV" in " ".join(t), "appletv_* refuses a device that isn't an Apple TV")
+r, t, _ = c.call("appletv_status", device="TV")
+c.check("PHONE" not in " ".join(t) and "identified as 'TV'" not in " ".join(t), "appletv_* turns a list_devices identifier into the Apple TV's name")
+r, t, _ = c.call("active_app", device="Fake Apple TV")
+c.check(not r["isError"] and '"frontmost"' in t[0], "active_app on Apple TV says which app is in front, or that it can't tell")
+
 c.finish()

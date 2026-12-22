@@ -74,6 +74,9 @@ BACKENDS = {
 }
 
 
+from pyatv import exceptions as pyatv_exceptions  # noqa: E402
+
+
 def tool(*dargs: Any, **dkwargs: Any):
     """Register a tool and turn expected failures into readable tool errors."""
 
@@ -86,6 +89,14 @@ def tool(*dargs: Any, **dkwargs: Any):
                 raise
             except (RemoteError, DevToolsError, quicktime.QuickTimeError, ValueError) as e:
                 raise ToolError(str(e)) from e
+            except pyatv_exceptions.NotSupportedError as e:
+                # pyatv says "<feature> is not supported" when no protocol that offers it is
+                # paired, which reads as if the Apple TV can't do it at all.
+                raise ToolError(
+                    f"The Apple TV didn't accept this over the Remote protocol ({e}). Usually that means this Mac isn't paired "
+                    "with it for that protocol yet: run pair_start with protocol companion, type the PIN the TV shows into "
+                    "pair_finish, then try again (discover shows which protocols have credentials)."
+                ) from e
             except Exception as e:  # noqa: BLE001
                 log.exception("Tool %s failed", fn.__name__)
                 raise ToolError(f"{type(e).__name__}: {e}") from e

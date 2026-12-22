@@ -217,6 +217,15 @@ public final class FleetTools: ToolProvider {
         if let appleTV, name.hasPrefix(appleTV.prefix) {
             var args = arguments
             for (k, v) in args where v == .null { args.removeValue(forKey: k) }
+            // The helper finds Apple TVs by name on the network: turn a list_devices identifier
+            // or UDID into that name, and refuse a device that isn't an Apple TV.
+            if let q = args["device"]?.stringValue, !q.isEmpty, let all = try? router.devices(),
+               let d = all.first(where: { $0.identifier.caseInsensitiveCompare(q) == .orderedSame || ($0.udid ?? "").caseInsensitiveCompare(q) == .orderedSame || $0.name.caseInsensitiveCompare(q) == .orderedSame }) {
+                guard d.devicePlatform == .tvOS else {
+                    return .error("\(d.name) is \(d.devicePlatform.rawValue), not an Apple TV; the appletv_* tools only reach Apple TVs. Use the tools without the appletv_ prefix for it.")
+                }
+                args["device"] = .string(d.name)
+            }
             return appleTV.call(String(name.dropFirst(appleTV.prefix.count)), arguments: args)
         }
         let args = Args(arguments)
@@ -395,7 +404,18 @@ public final class FleetTools: ToolProvider {
                 return .text("Opened \(bid) on \(d.name).")
             }
             let r = await touchTools(for: d).call(name: iphoneName, arguments: arguments)
-            if r.isError, platform == .tvOS, let alt = appleTVFallback(short: short, arguments: arguments, deviceName: d.name), !alt.isError { return alt }
+            guard r.isError, platform == .tvOS else { return r }
+            let alt = appleTVFallback(short: short, arguments: arguments, deviceName: d.name)
+            if let alt, !alt.isError { return alt }
+            if short == "open_url" {
+                // tvOS has no web browser: a link opens only in an app that registered it.
+                return .error("""
+                    \(d.name) didn't open the link. tvOS has no web browser, so an https link only opens if an installed app claims it, and other links need the scheme of an installed app (open_app opens apps by name).
+                    Device Hub said: \(r.textContent.prefix(400))
+                    \(alt.map { "Remote protocol: \($0.textContent.prefix(400))" } ?? "")
+                    """)
+            }
+            if let alt { return ToolResult(content: r.content + alt.content, isError: true) }
             return r
         case "ui_tree" where platform == .tvOS, "alert" where platform == .tvOS:
             // WebDriverAgent's tvOS runner reads the focus-based element tree.
@@ -403,8 +423,23 @@ public final class FleetTools: ToolProvider {
         case "control_status", "self_check":
             return .text(try routeReport(d).jsonString(pretty: true))
         case "active_app":
+            // The frontmost app: the Apple TV's Remote protocol knows it. Device Hub only lists
+            // running processes, which is said plainly rather than passed off as the answer.
+            var notes: [String] = []
+            if platform == .tvOS, let appleTV, appleTV.isInstalled {
+                let st = appleTV.call("status", arguments: ["device": .string(d.name)], timeout: 60)
+                if !st.isError, let j = try? JSONValue.parse(Data(st.textContent.utf8)), let app = j["app"], app != .null {
+                    return .text((["frontmost": app, "device": .string(d.name), "source": "Remote protocol"] as JSONValue).jsonString(pretty: true))
+                }
+                notes.append("The Remote protocol didn't say which app is in front (\(st.isError ? String(st.textContent.prefix(300)) : "no app reported")); pair it with appletv_pair_start (companion) to get the frontmost app.")
+            }
             let r = try devicectl.runAny(["device", "info", "processes", "--device", d.identifier], timeout: 60, json: true)
-            return .text((r.json?["result"] ?? .null).jsonString(pretty: true))
+            let procs = r.json?["result"]?["runningProcesses"] ?? r.json?["result"] ?? .null
+            var o: [String: JSONValue] = ["frontmost": .null, "device": .string(d.name),
+                                          "note": .string((["Device Hub lists running processes, not which one is in front."] + notes).joined(separator: " ")),
+                                          "runningProcesses": procs]
+            if r.json == nil { o["devicectl"] = .string(String((r.stderr.isEmpty ? r.stdout : r.stderr).prefix(400))) }
+            return .text(JSONValue.object(o).jsonString(pretty: true))
         default:
             throw ToolError("\(short) needs a touch screen (iPhone or iPad); \(d.name) is \(platform.rawValue). Use screenshot, \(platform == .tvOS ? "remote, " : "")press_button, hid_button, type_text or coredevice_feature instead.")
         }
@@ -637,13 +672,42 @@ public final class FleetTools: ToolProvider {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             path = dir.appendingPathComponent("\(d.name) \(f.string(from: Date())).mp4").path
         }
-        let r = try devicectl.runAny(["device", "capture", "screenrecording", "--device", d.identifier, "--destination", path,
+        let sub = captureSubcommand(containing: "record") ?? "screenrecording"
+        let r = try devicectl.runAny(["device", "capture", sub, "--device", d.identifier, "--destination", path,
                                       "--duration", String(Int(seconds.rounded()))], timeout: seconds + 90, json: true)
         guard r.status == 0, FileManager.default.fileExists(atPath: path) else {
-            throw ToolError("devicectl couldn't record \(d.name)'s screen: \((r.stderr.isEmpty ? r.stdout : r.stderr).prefix(800))")
+            let subs = captureSubcommands()
+            throw ToolError("devicectl couldn't record \(d.name)'s screen with 'device capture \(sub)'\(subs.isEmpty ? "" : " (this Xcode's capture commands: \(subs.joined(separator: ", ")))"): \((r.stderr.isEmpty ? r.stdout : r.stderr).prefix(800))")
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
         return .text("Recorded \(Int(seconds)) s of \(d.name)'s screen to \(path) (\(size / 1024) KB).")
+    }
+
+    private var captureSubs: [String]?
+
+    /// The subcommands of `devicectl device capture` in this Xcode, read from its help.
+    func captureSubcommands() -> [String] {
+        lock.lock()
+        if let captureSubs { lock.unlock(); return captureSubs }
+        lock.unlock()
+        var subs: [String] = []
+        if let r = try? devicectl.runAny(["device", "capture", "--help"], timeout: 30, json: false) {
+            var inSubs = false
+            for line in (r.stdout + "\n" + r.stderr).components(separatedBy: "\n") {
+                if line.uppercased().hasPrefix("SUBCOMMANDS") { inSubs = true; continue }
+                guard inSubs else { continue }
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.isEmpty { if !subs.isEmpty { break } else { continue } }
+                if line.hasPrefix("  "), let word = t.split(separator: " ").first, !word.hasPrefix("-") { subs.append(String(word)) }
+                else if !line.hasPrefix(" ") { break }
+            }
+        }
+        lock.lock(); captureSubs = subs; lock.unlock()
+        return subs
+    }
+
+    func captureSubcommand(containing word: String) -> String? {
+        captureSubcommands().first { $0.lowercased().contains(word) }
     }
 
     // MARK: CarPlay and other secondary displays

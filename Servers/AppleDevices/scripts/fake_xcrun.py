@@ -77,6 +77,9 @@ def finish(result, code=0, text=""):
 
 words = [a for a in args if not a.startswith("-")]
 if "--help" in args:
+    if words == ["device", "capture"]:
+        # Named differently from Xcode 27.1's "screenrecording", so the server has to read it here.
+        finish(None, 0, "OVERVIEW: Capture.\n\nUSAGE: devicectl device capture <subcommand>\n\nOPTIONS:\n  -h, --help\n\nSUBCOMMANDS:\n  screenshot              Capture a screenshot.\n  screen-recording        Record the screen.\n\n  See 'devicectl help <subcommand>'.\n")
     if "openURL" in words:
         finish(None, 0, "USAGE: devicectl device process openURL --device <d> <url> [--activate] [--display <display>]\n")
     finish(None, 0, "USAGE: devicectl device capture screenshot --device <d> --destination <path> [--display-unique-id <unique-id>]\n")
@@ -102,6 +105,8 @@ if cmd.startswith("device capture screenshot"):
         f.write(png())
     finish({})
 if cmd.startswith("device capture screenrecording"):
+    finish(None, 1, "Error: Unknown option '--device'\n")
+if cmd.startswith("device capture screen-recording"):
     with open(opt("--destination"), "wb") as f:
         f.write(b"\x00\x00\x00\x18ftypmp42fake recording")
     finish({})

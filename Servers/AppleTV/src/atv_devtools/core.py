@@ -74,6 +74,34 @@ def _instance_label(inst: Any) -> str:
     return str(raw).split("._", 1)[0]
 
 
+def _xcode_apple_tvs() -> list[dict[str, Any]]:
+    """Apple TVs that Xcode (CoreDevice) is paired with: udid and name, from devicectl."""
+    import json
+    import subprocess
+    import tempfile
+
+    xcrun = os.environ.get("APPLE_DEVICE_MCP_XCRUN") or "/usr/bin/xcrun"
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "devices.json")
+        try:
+            subprocess.run([xcrun, "devicectl", "list", "devices", "--json-output", out],
+                           capture_output=True, timeout=60, check=False)
+            with open(out) as f:
+                devices = json.load(f).get("result", {}).get("devices", [])
+        except Exception:  # noqa: BLE001
+            return []
+    tvs = []
+    for dev in devices:
+        hw = dev.get("hardwareProperties", {})
+        if (hw.get("platform") or "").lower() == "tvos" or (hw.get("deviceType") or "").lower() == "appletv":
+            tvs.append({"udid": hw.get("udid"), "name": dev.get("deviceProperties", {}).get("name")})
+    return [t for t in tvs if t["udid"]]
+
+
+def _is_apple_tv(rsd: Any) -> bool:
+    return str(getattr(rsd, "product_type", "") or "").startswith("AppleTV")
+
+
 def _remote_pairings() -> list[dict[str, Any]]:
     from pymobiledevice3.pair_records import iter_remote_pair_records
 
@@ -214,18 +242,43 @@ class DevTools:
                         "Check that it is awake and on the same network."
                     ) from e
                 self._tunnel = tunnel
+                if not _is_apple_tv(self._rsd):
+                    kind = getattr(self._rsd, "product_type", "device")
+                    await self.close()
+                    self._rsd = None
+                    raise DevToolsError(f"The developer pairing {serial} is a {kind}, not an Apple TV, so nothing was sent.")
             elif mode == "native":
                 if not IS_DARWIN:
                     raise DevToolsError("The native tunnel only works on macOS.")
                 from pymobiledevice3.remote.native_tunnel import establish_native_rsd
 
+                # Never "the first device macOS has a tunnel to": that can be an iPhone. Pick an
+                # Apple TV Xcode is paired with, and check what answered.
+                serial = self.udid
+                if serial is None:
+                    tvs = await asyncio.to_thread(_xcode_apple_tvs)
+                    if not tvs:
+                        raise DevToolsError("Xcode isn't paired with an Apple TV, so there is no developer tunnel to one. " + SETUP_HINT)
+                    if len(tvs) > 1:
+                        names = ", ".join(f"{t['name']} ({t['udid']})" for t in tvs)
+                        raise DevToolsError(f"Xcode is paired with several Apple TVs: {names}. Set APPLETV_MCP_DEV_UDID to one.")
+                    serial = tvs[0]["udid"]
                 try:
-                    self._rsd = await asyncio.wait_for(establish_native_rsd(serial=self.udid), 45)
+                    rsd = await asyncio.wait_for(establish_native_rsd(serial=serial), 45)
                 except Exception as e:
                     raise DevToolsError(
-                        f"Could not reach an Xcode-paired Apple TV through macOS ({type(e).__name__}: {e}). "
+                        f"Could not reach the Xcode-paired Apple TV {serial} through macOS ({type(e).__name__}: {e}). "
                         + SETUP_HINT
                     ) from e
+                if not _is_apple_tv(rsd):
+                    try:
+                        await rsd.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise DevToolsError(
+                        f"The developer tunnel for {serial} reached a {getattr(rsd, 'product_type', 'device')}, not an Apple TV, so nothing was sent."
+                    )
+                self._rsd = rsd
             else:
                 raise DevToolsError(f"Unknown APPLETV_MCP_TUNNEL '{self.mode}'. Use auto, userspace or native.")
             self._mode_used = mode

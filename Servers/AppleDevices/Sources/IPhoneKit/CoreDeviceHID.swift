@@ -187,7 +187,10 @@ final class CoreDevicePrivateAPI {
     typealias AddBundle = @convention(c) (AnyObject) -> Void
     typealias InitServices = @convention(c) () -> Void
     typealias CreateRemote = @convention(c) (Int32, AnyObject, UInt64, UInt64) -> OpaquePointer?
-    typealias SetHandler = @convention(c) (OpaquePointer, @convention(block) (xpc_object_t) -> Void) -> Void
+    // The handler is kept by the connection, so it must be an escaping block: a non-escaping one
+    // traps ("closure argument passed as @noescape to Objective-C has escaped").
+    typealias Handler = @convention(block) (xpc_object_t) -> Void
+    typealias SetHandler = @convention(c) (OpaquePointer, @escaping Handler) -> Void
     typealias Simple = @convention(c) (OpaquePointer) -> Void
     typealias Send = @convention(c) (OpaquePointer, xpc_object_t) -> Void
     typealias SendWithReply = @convention(c) (OpaquePointer, xpc_object_t) -> xpc_object_t?
@@ -364,7 +367,7 @@ public final class CoreDeviceHIDSocket {
             Darwin.close(fd)
             throw ToolError("Couldn't open the RemoteXPC connection to the phone.")
         }
-        api.setHandler(remote) { [weak self] event in
+        let handler: CoreDevicePrivateAPI.Handler = { [weak self] event in
             guard let self else { return }
             if !XPCBuild.isDictionary(event) {
                 let d = xpc_dictionary_get_string(event, "XPCErrorDescription").map { String(cString: $0) } ?? "connection error"
@@ -373,6 +376,7 @@ public final class CoreDeviceHIDSocket {
                 self.lock.unlock()
             }
         }
+        api.setHandler(remote, handler)
         api.activate(remote)
         self.remote = remote
         self.serviceConnection = conn

@@ -1,0 +1,45 @@
+# Temporary: finds out which release or tag step the workflow token may take. Every tag and
+# release it makes is named zz-debug-* and deleted at the end. Remove this file afterwards.
+name: debug-release-token
+
+on:
+  workflow_dispatch:
+    inputs:
+      shas:
+        description: Space-separated commits to try
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Try tag refs and releases at each commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+        run: |
+          set +e
+          n=0
+          for sha in ${{ inputs.shas }}; do
+            n=$((n+1))
+            t="zz-debug-$n-${GITHUB_RUN_ID}"
+            echo "== $sha: create tag ref $t"
+            gh api -X POST "repos/$R/git/refs" -f ref="refs/tags/$t" -f sha="$sha" --jq .ref
+            echo "== delete it"
+            gh api -X DELETE "repos/$R/git/refs/tags/$t"
+            echo "== $sha: create draft release (no tag yet)"
+            id=$(gh api -X POST "repos/$R/releases" -f tag_name="$t-rel" -f target_commitish="$sha" -f name="DEBUG - not a release" -F draft=true -F prerelease=true --jq .id)
+            echo "draft id: $id"
+            if [ -n "$id" ]; then
+              echo "== publish it (creates the tag)"
+              gh api -X PATCH "repos/$R/releases/$id" -F draft=false --jq '.tag_name'
+              gh api -X DELETE "repos/$R/releases/$id" && echo deleted release
+              gh api -X DELETE "repos/$R/git/refs/tags/$t-rel" && echo deleted tag
+            fi
+          done
+          echo "== leftovers"
+          gh api "repos/$R/releases?per_page=10" --jq '.[] | select(.tag_name|startswith("zz-debug")) | .tag_name'
+          gh api "repos/$R/tags?per_page=50" --jq '.[] | select(.name|startswith("zz-debug")) | .name'

@@ -70,3 +70,18 @@ Preference order: native with nothing on the device, then an app on the device, 
 - **iPhone on iOS 27:** an audio-only media stream is enough to make the phone accept touches.
 - **Older iOS:** possible input through Xcode 27's disk image on iOS 26 (one report); testmanagerd's `remote.automation` session (iOS and tvOS 17+) may inject events without a runner app (untested); AssistiveTouch can be switched on over USB (`pymobiledevice3 lockdown assistive-touch on`) for a USB/Bluetooth HID gadget.
 - **New in Xcode 27 devicectl:** `process openURL`, `pasteboard`, `profile install` (configuration profiles without MDM), `settings`, `simulate`, `capture`.
+
+## Update: cameras, microphones and devices as outputs (22 December 2026)
+
+| Job | Route | Notes |
+| --- | --- | --- |
+| iPhone camera and Desk View | Continuity Camera via AVFoundation (`.continuityCamera`, `.deskViewCamera`, photo up to 12 MP) | iPhone only; phone must be locked; Info.plist needs `NSCameraUseContinuityCameraDeviceType`; conflicts with Device Hub, so switch between them |
+| iPhone microphone | Continuity Camera audio device | Mic-only untested |
+| Apple TV video or image | pyatv `play_url` with PR #2846 (commit 8848ad3) remote-control queue; answer the tvOS 27 event-channel request | Stock pyatv 0.18 fails on tvOS 26.2+ |
+| Apple TV audio | pyatv `stream_file` | Reported broken on tvOS 27; probe first |
+| Apple TV app or link | pyatv `launch_app(url)` or `devicectl device process openURL` | |
+| Mac sound to Apple TV | User picks the route once, then play into it (as airlift does) | Code-only route picking needs Apple entitlements |
+| Mac screen to Apple TV | Only a live HLS cast (3-7 s lag); real AirPlay mirroring needs FairPlay (unmerged lcd1232/pyatv PR 1) | |
+| iPad as display | Sidecar via private `SidecarCore` (`SidecarDisplayManager`), as SidecarLauncher does; works on macOS 26 and 27 | iPad must be unlocked; recover by killing SidecarRelay through CoreDevice |
+
+Not possible: iPad as a Mac webcam, AirPlay to an iPad, AirDrop to a chosen device without a person.

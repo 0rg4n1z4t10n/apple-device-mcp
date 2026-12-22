@@ -7,7 +7,7 @@ name: apple-device-mcp
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: ["claude/**"]
     paths:
       - "Servers/**"
       - ".github/workflows/apple-device-mcp.yml"
@@ -26,11 +26,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  # When called by the release workflow, each call is its own group so release runs don't cancel each other.
-  group: apple-device-mcp-${{ github.ref }}-${{ inputs.version && github.run_id || 'ci' }}
-  cancel-in-progress: ${{ !inputs.version }}
 
 jobs:
   version:

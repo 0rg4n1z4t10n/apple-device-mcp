@@ -6,7 +6,7 @@ name: appletv-mcp
 
 on:
   push:
-    branches: [main, "dev/**"]
+    branches: ["dev/**"]
     paths:
       - "Servers/AppleTV/**"
       - ".github/workflows/appletv-mcp.yml"
@@ -24,11 +24,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  # Plain CI runs: a newer push replaces an older one. Release calls: never cancelled.
-  group: appletv-mcp-${{ github.ref }}-${{ inputs.version && github.run_id || 'ci' }}
-  cancel-in-progress: ${{ !inputs.version }}
 
 jobs:
   build:

@@ -88,6 +88,15 @@ The server and the Apple TV helper keep their state (Remote protocol pairings, t
 developer pairing records) in `~/Library/Application Support/apple-device-mcp`, never in
 `~/.pyatv.conf` or `~/.pymobiledevice3`. Set `APPLE_DEVICE_MCP_DATA` to move it.
 
+Device work runs in a worker process that the server restarts if it crashes, so one failing call
+returns an error instead of closing the connection. Every call is logged to `logs/server.log` in
+that folder; a crash also leaves an `apple-device-mcp-*.ips` report in
+`~/Library/Logs/DiagnosticReports`. Set `APPLE_DEVICE_MCP_SUPERVISE=off` to run without the worker.
+
+With several devices paired, tools that are not given a `device` act only when there is no doubt
+(one real device). The `remote` and `appletv_*` tools only ever act on an Apple TV, and screen
+capture never opens a camera (Continuity Camera devices are skipped).
+
 | Flag | Environment variable | Default |
 |---|---|---|
 | `--device NAME_OR_ID` | `APPLE_DEVICE_MCP_DEVICE` | the only paired device |

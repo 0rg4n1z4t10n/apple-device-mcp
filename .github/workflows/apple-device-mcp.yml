@@ -23,12 +23,18 @@ on:
         description: Version to stamp into the binary and package
         required: true
         type: string
+      mode:
+        description: "all (default), build (only the jobs that make release files) or tests (only the simulator and Xcode 27 checks)"
+        required: false
+        type: string
+        default: all
 
 permissions:
   contents: read
 
 jobs:
   version:
+    if: ${{ inputs.mode != 'tests' }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -46,12 +52,14 @@ jobs:
 
   # The Apple TV helper: Remote protocol (pyatv), developer tunnel (pymobiledevice3), wireless capture.
   appletv:
+    if: ${{ inputs.mode != 'tests' }}
     needs: [version]
     uses: ./.github/workflows/appletv-mcp.yml
     with:
       version: ${{ needs.version.outputs.version }}
 
   build:
+    if: ${{ inputs.mode != 'tests' }}
     needs: [version, appletv]
     runs-on: macos-latest
     timeout-minutes: 45
@@ -108,6 +116,7 @@ jobs:
   # Unsigned WebDriverAgent runners for real iPhones/iPads and Apple TVs (appium/WebDriverAgent, BSD-3-Clause).
   # Required: a release always carries both runners and the re-sign script.
   wda:
+    if: ${{ inputs.mode != 'tests' }}
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
@@ -155,6 +164,7 @@ jobs:
   # Drives iPhone and iPad simulators end to end through the server (found through simctl) and
   # WebDriverAgent (XCTest) running in the simulator.
   e2e-simulator:
+    if: ${{ inputs.mode != 'build' }}
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
@@ -204,6 +214,7 @@ jobs:
   # Drives an Apple TV simulator: Siri Remote buttons and the element tree through WebDriverAgent's
   # tvOS runner, screenshots, apps and recordings through simctl.
   e2e-tvos-simulator:
+    if: ${{ inputs.mode != 'build' }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -250,6 +261,7 @@ jobs:
   # screenshots, OCR, apps, links, clipboard, recordings and clean refusals. (iPhone, iPad and
   # Apple TV simulators run the same simctl checks in their own end-to-end jobs.)
   fleet-simulators:
+    if: ${{ inputs.mode != 'build' }}
     runs-on: macos-latest
     timeout-minutes: 75
     strategy:
@@ -276,6 +288,7 @@ jobs:
   # Builds and tests on macOS 27 with Xcode 27, checks the CoreDevice plumbing as far as a machine
   # without devices allows, and records the devicectl options the generic tools rely on.
   coredevice-xcode27:
+    if: ${{ inputs.mode != 'build' }}
     runs-on: xcode-27
     timeout-minutes: 30
     defaults:
@@ -316,6 +329,7 @@ jobs:
           done
 
   artifact:
+    if: ${{ inputs.mode != 'tests' }}
     needs: [build, wda]
     runs-on: ubuntu-latest
     steps:

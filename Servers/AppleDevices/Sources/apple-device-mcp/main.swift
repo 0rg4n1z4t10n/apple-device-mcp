@@ -33,9 +33,11 @@ Add to Claude Code:
 """
 
 setvbuf(stdout, nil, _IONBF, 0)
+// A closed pipe (a child that quit, a client that left) is an error to handle, not a reason to end.
+signal(SIGPIPE, SIG_IGN)
 
 func printErr(_ s: String) {
-    FileHandle.standardError.write(Data((s + "\n").utf8))
+    try? FileHandle.standardError.write(contentsOf: Data((s + "\n").utf8))
 }
 
 // APPLE_DEVICE_MCP_* settings, with the iPhone server's IPHONE_MCP_* names still understood.
@@ -108,6 +110,37 @@ while !argv.isEmpty {
     }
 }
 
+// APPLE_DEVICE_MCP_TEST_CRASH=1 adds a tool that crashes the process, for the tests that
+// check the supervisor survives it.
+final class CrashTestProvider: ToolProvider {
+    let inner: ToolProvider
+    init(_ inner: ToolProvider) { self.inner = inner }
+    var tools: [ToolDefinition] {
+        inner.tools + [ToolDefinition(name: "debug_crash", title: "Crash (test)", description: "Ends the worker process, to test that the server survives.",
+                                      inputSchema: ["type": "object", "properties": [:]])]
+    }
+    func call(name: String, arguments: [String: JSONValue]) async -> ToolResult {
+        if name == "debug_crash" { abort() }
+        return await inner.call(name: name, arguments: arguments)
+    }
+}
+
+// The MCP server Claude Code talks to supervises a worker (this same program) that does the
+// device work, so a crash in a private framework or device service ends only the worker.
+let isWorker = env["APPLE_DEVICE_MCP_WORKER"] == "1"
+if command == "serve" && !isWorker && (env["APPLE_DEVICE_MCP_SUPERVISE"] ?? "").lowercased() != "off" {
+    let exe = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    let log = LogFile(url: AppPaths.logFile(env: env))
+    log.line("apple-device-mcp \(Version.current) starting (pid \(getpid()))")
+    let supervisor = Supervisor(executable: exe, arguments: Array(CommandLine.arguments.dropFirst()),
+                                environment: ["APPLE_DEVICE_MCP_WORKER": "1"], log: log)
+    let server = MCPServer(name: "apple-device-mcp", version: Version.current, instructions: FleetTools.instructions, provider: supervisor)
+    printErr("apple-device-mcp \(Version.current) ready (log: \(log.url.path))")
+    await server.runStdio()
+    supervisor.worker.stop()
+    exit(0)
+}
+
 let helper = useHelper ? ChildMCP(executable: ChildMCP.defaultAppleTVHelper(env: env), prefix: "appletv_") : nil
 // APPLE_DEVICE_MCP_XCRUN points at another xcrun (the tests' stand-in for devicectl).
 let xcrun = env["APPLE_DEVICE_MCP_XCRUN"].flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/bin/xcrun"
@@ -156,6 +189,12 @@ case "self-check":
     exit(r.isError ? 1 : 0)
 case "doctor":
     print("apple-device-mcp \(Version.current)")
+    // Bring up the developer link of paired devices that have it down (an idle Apple TV), so
+    // their full feature list shows.
+    for d in (try? fleet.router.devices(fresh: true)) ?? [] where !d.isSimulator && !d.isConnected {
+        printErr("Connecting to \(d.name)...")
+        _ = fleet.router.connectIfNeeded(d)
+    }
     let r = await fleet.call(name: "list_devices", arguments: ["include_capture": true])
     for case let .text(t) in r.content { print(t) }
     if let helper {
@@ -180,7 +219,8 @@ case "doctor":
     }
     exit(r.isError ? 1 : 0)
 default:
-    let server = MCPServer(name: "apple-device-mcp", version: Version.current, instructions: FleetTools.instructions, provider: fleet)
+    let provider: ToolProvider = env["APPLE_DEVICE_MCP_TEST_CRASH"] == "1" ? CrashTestProvider(fleet) : fleet
+    let server = MCPServer(name: "apple-device-mcp", version: Version.current, instructions: FleetTools.instructions, provider: provider)
     printErr("apple-device-mcp \(Version.current) ready")
     await server.runStdio()
     helper?.stop()

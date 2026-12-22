@@ -593,7 +593,7 @@ public final class FleetTools: ToolProvider {
     func quickTime(_ args: Args) async throws -> ToolResult {
         switch try args.string("action") ?? "snapshot" {
         case "list":
-            let screens = await USBScreenCapture.list(wait: 5)
+            let screens = await USBScreenCapture.list(wait: 8)
             return .text(JSONValue.array(screens.map { .object($0.mapValues { .string($0) }) }).jsonString(pretty: true))
         case "stop":
             QuickTimeCapture.stopAll()
@@ -816,7 +816,7 @@ public final class FleetTools: ToolProvider {
             o["devicesError"] = .string(String(describing: error))
         }
         if (try args.bool("include_capture")) ?? true {
-            o["quickTimeScreens"] = .array(await USBScreenCapture.list(wait: 3).map { .object($0.mapValues { .string($0) }) })
+            o["quickTimeScreens"] = .array(await USBScreenCapture.list(wait: 8).map { .object($0.mapValues { .string($0) }) })
         }
         if let appleTV {
             o["appleTVHelper"] = .string(appleTV.isInstalled ? "installed: appletv_discover finds Apple TVs on the network" : "not installed at \(appleTV.executable)")

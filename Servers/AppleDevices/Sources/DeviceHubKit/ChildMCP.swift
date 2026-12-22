@@ -8,6 +8,16 @@ import MCPKit
 public final class ChildMCP {
     public let executable: String
     public let prefix: String
+    /// Arguments and extra environment for the child.
+    public let arguments: [String]
+    public let environment: [String: String]
+    /// How messages name the child ("The Apple TV helper").
+    public let label: String
+    /// Whether tool titles and descriptions say they come from the Apple TV helper.
+    public let describeAsAppleTV: Bool
+    /// Where the child's stderr goes; the parent's stderr when nil.
+    public var onStderr: ((Data) -> Void)?
+    private var exitNote: String?
     private let lock = NSLock()
     private var process: Process?
     private var stdinHandle: FileHandle?
@@ -17,9 +27,25 @@ public final class ChildMCP {
     private var startError: String?
     private var buffer = Data()
 
-    public init(executable: String, prefix: String) {
+    public init(executable: String, prefix: String, arguments: [String] = [], environment: [String: String] = [:],
+                label: String = "The Apple TV helper", describeAsAppleTV: Bool = true) {
         self.executable = executable
         self.prefix = prefix
+        self.arguments = arguments
+        self.environment = environment
+        self.label = label
+        self.describeAsAppleTV = describeAsAppleTV
+    }
+
+    public var isRunning: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return process?.isRunning == true
+    }
+
+    /// How the child last ended ("signal 11", "exit status 1"), nil while it hasn't.
+    public var lastExit: String? {
+        lock.lock(); defer { lock.unlock() }
+        return exitNote
     }
 
     public var isInstalled: Bool { FileManager.default.isExecutableFile(atPath: executable) }
@@ -36,20 +62,39 @@ public final class ChildMCP {
 
     func start() throws {
         if process?.isRunning == true { return }
-        guard isInstalled else { throw ToolError("The Apple TV helper isn't installed at \(executable). Reinstall the apple-device-mcp package.") }
+        guard isInstalled else { throw ToolError("\(label) isn't installed at \(executable). Reinstall the apple-device-mcp package.") }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = []
+        p.arguments = arguments
+        if !environment.isEmpty {
+            p.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
         let inPipe = Pipe(), outPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe
-        p.standardError = FileHandle.standardError
+        if let onStderr {
+            let errPipe = Pipe()
+            p.standardError = errPipe
+            errPipe.fileHandleForReading.readabilityHandler = { h in
+                let d = h.availableData
+                if d.isEmpty { h.readabilityHandler = nil; return }
+                onStderr(d)
+            }
+        } else {
+            p.standardError = FileHandle.standardError
+        }
+        let label = self.label
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            if d.isEmpty { self?.failAll("The Apple TV helper stopped."); h.readabilityHandler = nil; return }
+            if d.isEmpty { self?.failAll("\(label) stopped."); h.readabilityHandler = nil; return }
             self?.consume(d)
         }
-        p.terminationHandler = { [weak self] _ in self?.failAll("The Apple TV helper stopped.") }
+        p.terminationHandler = { [weak self] proc in
+            let how = proc.terminationReason == .uncaughtSignal ? "signal \(proc.terminationStatus)" : "exit status \(proc.terminationStatus)"
+            self?.lock.lock(); self?.exitNote = how; self?.lock.unlock()
+            self?.failAll("\(label) stopped (\(how)).")
+        }
+        lock.lock(); buffer = Data(); exitNote = nil; lock.unlock()
         try p.run()
         process = p
         stdinHandle = inPipe.fileHandleForWriting
@@ -88,8 +133,14 @@ public final class ChildMCP {
     }
 
     private func send(_ msg: JSONValue) throws {
-        guard let h = stdinHandle else { throw ToolError("The Apple TV helper isn't running.") }
-        h.write(Data((msg.jsonString() + "\n").utf8))
+        guard let h = stdinHandle, process?.isRunning == true else { throw ToolError("\(label) isn't running.") }
+        // The throwing write: the old one raises an Objective-C exception, which ends this
+        // process, when the child has gone.
+        do {
+            try h.write(contentsOf: Data((msg.jsonString() + "\n").utf8))
+        } catch {
+            throw ToolError("\(label) stopped: \(error.localizedDescription)")
+        }
     }
 
     private final class Box: @unchecked Sendable { var value: JSONValue? }
@@ -105,11 +156,11 @@ public final class ChildMCP {
         try send(["jsonrpc": "2.0", "id": .int(id), "method": .string(method), "params": params])
         if sem.wait(timeout: .now() + timeout) == .timedOut {
             lock.lock(); pending.removeValue(forKey: id); lock.unlock()
-            throw ToolError("The Apple TV helper didn't answer \(method) within \(Int(timeout)) s.")
+            throw ToolError("\(label) didn't answer \(method) within \(Int(timeout)) s.")
         }
-        guard let reply = box.value else { throw ToolError("The Apple TV helper gave no answer.") }
+        guard let reply = box.value else { throw ToolError("\(label) gave no answer.") }
         if let err = reply["error"] {
-            throw ToolError("Apple TV helper: \(err["message"]?.stringValue ?? err.jsonString())")
+            throw ToolError("\(label): \(err["message"]?.stringValue ?? err.jsonString())")
         }
         return reply["result"] ?? .null
     }
@@ -126,6 +177,10 @@ public final class ChildMCP {
             let defs: [ToolDefinition] = (r["tools"]?.arrayValue ?? []).compactMap { t in
                 guard let name = t["name"]?.stringValue else { return nil }
                 let ro = t["annotations"]?["readOnlyHint"]?.boolValue ?? false
+                guard describeAsAppleTV else {
+                    return ToolDefinition(name: prefix + name, title: t["title"]?.stringValue, description: t["description"]?.stringValue ?? "",
+                                          inputSchema: t["inputSchema"] ?? ["type": "object"], readOnly: ro)
+                }
                 return ToolDefinition(name: prefix + name, title: t["title"]?.stringValue.map { "Apple TV: \($0)" },
                                       description: "[Apple TV helper: Remote protocol, QuickTime-style capture, developer tunnel] " + (t["description"]?.stringValue ?? ""),
                                       inputSchema: t["inputSchema"] ?? ["type": "object"], readOnly: ro)
@@ -171,5 +226,10 @@ public final class ChildMCP {
     public func stop() {
         process?.terminate()
         process = nil
+    }
+
+    /// Forgets the cached tool list, so it is read again from the next child.
+    public func forgetTools() {
+        lock.lock(); cachedTools = nil; startError = nil; lock.unlock()
     }
 }

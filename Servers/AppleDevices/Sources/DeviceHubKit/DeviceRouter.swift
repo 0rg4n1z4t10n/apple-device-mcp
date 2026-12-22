@@ -103,12 +103,29 @@ public final class DeviceRouter {
     }
 
     public func resolve(_ query: String?) throws -> DeviceInfo {
+        let d: DeviceInfo
         do {
-            return try Self.pick(devices(), query: query)
+            d = try Self.pick(devices(), query: query)
         } catch is NotFound {
             // A device may have just been connected or booted: look once more without the cache.
-            return try Self.pick(devices(fresh: true), query: query)
+            d = try Self.pick(devices(fresh: true), query: query)
         }
+        return connectIfNeeded(d)
+    }
+
+    private var warmedAt: [String: Date] = [:]
+
+    /// A paired device whose developer link (tunnel) is down, like an idle Apple TV, gets it
+    /// brought up by asking devicectl about it; at most once a minute per device.
+    public func connectIfNeeded(_ d: DeviceInfo) -> DeviceInfo {
+        guard !d.isSimulator, !d.isConnected, (d.pairingState ?? "paired") == "paired" else { return d }
+        lock.lock()
+        if let t = warmedAt[d.identifier], Date().timeIntervalSince(t) < 60 { lock.unlock(); return d }
+        warmedAt[d.identifier] = Date()
+        lock.unlock()
+        devicectl.warmUp(device: d)
+        if let fresh = try? devices(fresh: true), let again = fresh.first(where: { $0.identifier == d.identifier }) { return again }
+        return d
     }
 
     /// An exact identifier, UDID or name, then a unique partial name; with no query, the only

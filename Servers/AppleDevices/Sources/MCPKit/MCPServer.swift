@@ -82,7 +82,7 @@ public final class MCPServer {
     public let provider: ToolProvider
     public private(set) var negotiatedProtocolVersion: String?
     public var log: (String) -> Void = { msg in
-        FileHandle.standardError.write(Data((msg + "\n").utf8))
+        try? FileHandle.standardError.write(contentsOf: Data((msg + "\n").utf8))
     }
 
     public init(name: String, version: String, instructions: String? = nil, provider: ToolProvider) {
@@ -191,7 +191,7 @@ public final class MCPServer {
         }
         for await line in lines {
             if let out = await handle(line: line) {
-                FileHandle.standardOutput.write(Data((out + "\n").utf8))
+                try? FileHandle.standardOutput.write(contentsOf: Data((out + "\n").utf8))
             }
         }
     }

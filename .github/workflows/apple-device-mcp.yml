@@ -100,6 +100,9 @@ jobs:
       - name: Real-device routes against a stand-in Device Hub (iPhone, iPad, Apple TV, Watch, Vision Pro, HomeView, CarPlay)
         run: python3 scripts/e2e_fake_devicehub.py /usr/local/bin/apple-device-mcp
 
+      - name: The server stays up when a device call fails or its worker crashes
+        run: python3 scripts/e2e_supervisor.py /usr/local/bin/apple-device-mcp
+
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:

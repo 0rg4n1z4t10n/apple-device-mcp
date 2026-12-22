@@ -38,6 +38,13 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
             mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
         var allow: UInt32 = 1
         CMIOObjectSetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &prop, 0, nil, UInt32(MemoryLayout<UInt32>.size), &allow)
+        // Apple TVs (and other AirPlay screens) are wireless screen capture devices, a second
+        // opt-in: kCMIOHardwarePropertyAllowWirelessScreenCaptureDevices ('wscd').
+        var wireless = CMIOObjectPropertyAddress(
+            mSelector: CMIOObjectPropertySelector(0x7773_6364),
+            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+        CMIOObjectSetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &wireless, 0, nil, UInt32(MemoryLayout<UInt32>.size), &allow)
     }
 
     /// Every screen macOS offers as a capture device (muxed or video-only), any device type.
@@ -91,11 +98,18 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
     /// to appear after the opt-in.
     public static func list(wait: TimeInterval) async -> [[String: String]] {
         optIn()
-        let deadline = Date().addingTimeInterval(wait)
+        // Screens keep appearing for a few seconds after the opt-in (a wired phone at once, an
+        // Apple TV over the network later), so wait until the list has stopped changing.
+        let start = Date()
+        let deadline = start.addingTimeInterval(wait)
         var devices = screenDevices()
-        while devices.isEmpty && Date() < deadline {
+        var changedAt = start
+        while Date() < deadline {
+            if !devices.isEmpty && Date().timeIntervalSince(start) > min(wait, 4) && Date().timeIntervalSince(changedAt) > 1.5 { break }
             try? await Task.sleep(nanoseconds: 300_000_000)
-            devices = screenDevices()
+            let now = screenDevices()
+            if Set(now.map(\.uniqueID)) != Set(devices.map(\.uniqueID)) { changedAt = Date() }
+            devices = now
         }
         return devices.map { ["name": $0.localizedName, "uniqueID": $0.uniqueID, "model": $0.modelID, "manufacturer": $0.manufacturer] }
     }

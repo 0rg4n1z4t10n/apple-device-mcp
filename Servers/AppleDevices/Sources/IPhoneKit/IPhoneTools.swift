@@ -55,6 +55,13 @@ public final class IPhoneTools: ToolProvider {
     /// Thumbnail of the last screen the agent saw, for iphone_wait_for's "changes" condition.
     private(set) var lastThumbnail: Thumbnail?
 
+    /// Ends Device Hub control of the phone (the picture stream that shows the remote-control
+    /// banner), for example before its camera is used through Continuity Camera.
+    public func releaseControl() {
+        if let smart = driver as? SmartDriver { smart.coreDevice?.releaseStream() }
+        if let cd = driver as? CoreDeviceDriver { cd.releaseStream() }
+    }
+
     public init(config: ServerConfig, driver: PhoneDriver? = nil, devicectl: Devicectl = Devicectl()) {
         self.config = config
         self.devicectl = devicectl

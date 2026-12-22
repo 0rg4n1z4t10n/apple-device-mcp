@@ -109,4 +109,9 @@ c.check(not r["isError"] and '"available"' in t[0], "sidecar list answers (no iP
 r, t, _ = c.call("list_devices", include_capture=False)
 c.check(not r["isError"], "the server answers after the Sidecar calls")
 
+r, t, _ = c.call("camera", action="list")
+c.check(not r["isError"] and '"devices"' in t[0], "camera list runs the installed Continuity Camera app (no iPhone nearby on CI)")
+r, t, _ = c.call("quicktime_capture", action="list")
+c.check(not r["isError"] and "Camera" not in " ".join(t), "QuickTime capture never lists a camera")
+
 c.finish()

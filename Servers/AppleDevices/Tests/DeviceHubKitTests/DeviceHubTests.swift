@@ -74,7 +74,7 @@ final class DeviceHubTests: XCTestCase {
         let names = tools.map(\.name)
         XCTAssertEqual(Set(names).count, names.count, "tool names are unique")
         for n in ["list_devices", "device_details", "devicectl", "devicectl_help", "coredevice_action", "coredevice_feature",
-                  "remote", "hid_button", "quicktime_capture", "developer_disk_image", "carplay", "record_screen", "pair_device", "sidecar",
+                  "remote", "hid_button", "quicktime_capture", "developer_disk_image", "carplay", "record_screen", "pair_device", "sidecar", "camera",
                   "screenshot", "tap", "swipe", "type_text", "press_button", "open_app", "open_url", "clipboard",
                   "ui_tree", "read_screen", "phone_setup", "self_check", "control_status"] {
             XCTAssertTrue(names.contains(n), "missing \(n)")

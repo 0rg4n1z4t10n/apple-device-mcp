@@ -3,6 +3,7 @@
 #   scripts/build-pkg.sh VERSION OUTPUT_DIR [APPLETV_HELPER_TARBALL]
 # Produces OUTPUT_DIR/apple-device-mcp-VERSION.pkg, which installs
 #   /usr/local/bin/apple-device-mcp
+#   /usr/local/lib/apple-device-mcp/AppleDeviceCamera.app  Continuity Camera (iPhone camera and mic)
 #   /usr/local/lib/apple-device-mcp/appletv/   the Apple TV helper (self-contained, from the
 #                                              Apple TV build's appletv-mcp-*-macos-arm64.tar.gz)
 # and OUTPUT_DIR/apple-device-mcp-VERSION-macos-universal.zip (the bare server binary). Unsigned.
@@ -35,6 +36,19 @@ cp "$BIN" "$ROOT/usr/local/bin/apple-device-mcp"
 chmod 755 "$ROOT/usr/local/bin/apple-device-mcp"
 # Ad-hoc signature so Apple silicon runs it; replace with your own Developer ID if you sign.
 codesign --force --sign - "$ROOT/usr/local/bin/apple-device-mcp"
+
+# The Continuity Camera app: its own bundle, so macOS keeps the camera and microphone permission
+# for it and its Info.plist can opt in to Continuity Camera devices.
+APP="$ROOT/usr/local/lib/apple-device-mcp/AppleDeviceCamera.app"
+mkdir -p "$APP/Contents/MacOS"
+for arch in arm64 x86_64; do
+  swiftc -O -target "$arch-apple-macos14.0" -o "$STAGE/AppleDeviceCamera-$arch" CameraHelper/main.swift
+done
+lipo -create -output "$APP/Contents/MacOS/AppleDeviceCamera" "$STAGE/AppleDeviceCamera-arm64" "$STAGE/AppleDeviceCamera-x86_64"
+sed "s/0\.0\.0-dev/$VERSION/g" CameraHelper/Info.plist > "$APP/Contents/Info.plist"
+plutil -lint "$APP/Contents/Info.plist"
+codesign --force --sign - "$APP"
+"$APP/Contents/MacOS/AppleDeviceCamera" --version | grep -q "$VERSION"
 
 if [ -n "$HELPER_TGZ" ]; then
   tar -xzf "$HELPER_TGZ" -C "$STAGE"

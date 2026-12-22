@@ -207,6 +207,15 @@ public final class FleetTools: ToolProvider {
         ToolDefinition(name: "pair_device", title: "Pair device",
                        description: "Pairs this Mac with a device in Xcode's CoreDevice (devicectl manage pair). An iPhone or iPad asks to Trust this Mac; an Apple TV, Apple Watch or Vision Pro shows a code (for Apple TV, appletv_developer_pair_start and appletv_developer_pair_finish pair with a PIN without Xcode).",
                        inputSchema: schema(["unpair": b("Remove the pairing instead. Default false.")])),
+        ToolDefinition(name: "camera", title: "iPhone camera and microphone (Continuity Camera)",
+                       description: "Uses an iPhone's camera or microphone through Continuity Camera. Actions: list (cameras, Desk View and microphones macOS offers), photo (returns the picture and saves the full-size JPEG), video (records seconds to a .mov, with the iPhone's microphone unless audio is false), audio (records seconds to an .m4a). The iPhone must be locked and near this Mac or on its cable, with Continuity Camera on; this ends Device Hub control of it and locks it first if it is unlocked (lock false leaves it). macOS asks once to allow the camera and microphone for Apple Device Camera. Only this tool ever opens a camera.",
+                       inputSchema: schema(["action": ["type": "string", "enum": ["list", "photo", "video", "audio"], "description": "Default list."],
+                                            "camera": s("Part of the camera's name as list shows it. Default: the device's, else the first iPhone camera."),
+                                            "seconds": ["type": "number", "description": "For video and audio. Default 5, at most 600."],
+                                            "desk_view": b("Use the Desk View camera (the desk in front of the Mac). Default false."),
+                                            "audio": b("For video: record the iPhone's microphone too. Default true."),
+                                            "lock": b("Lock the iPhone first if it is unlocked, as Continuity Camera needs. Default true."),
+                                            "path": s("Where to save the file. Default: ~/Pictures/apple-device-mcp or ~/Movies/apple-device-mcp.")])),
         ToolDefinition(name: "sidecar", title: "Sidecar (iPad as a Mac display)",
                        description: "Uses an iPad as a second display for this Mac through Sidecar, as the Display menu does. Actions: list (iPads available and connected), status (connected iPads and their displays), connect, disconnect, arrange (put the iPad's display left, right, above or below the main display), recover (when Sidecar is stuck: quits the iPad's Sidecar service through Device Hub; the iPad must be paired in Xcode). The iPad must be unlocked and near the Mac or on its cable.",
                        inputSchema: schema(["action": ["type": "string", "enum": ["list", "status", "connect", "disconnect", "arrange", "recover"], "description": "Default list."],
@@ -267,6 +276,7 @@ public final class FleetTools: ToolProvider {
             case "carplay": return try await carPlay(args)
             case "record_screen": return try recordScreen(args)
             case "sidecar": return try sidecar(args)
+            case "camera": return try await camera(args)
             case "pair_device":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
                 let unpair = try args.bool("unpair") ?? false

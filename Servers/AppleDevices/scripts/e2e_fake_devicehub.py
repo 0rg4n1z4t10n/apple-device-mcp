@@ -100,4 +100,13 @@ c.check("PHONE" not in " ".join(t) and "identified as 'TV'" not in " ".join(t), 
 r, t, _ = c.call("active_app", device="Fake Apple TV")
 c.check(not r["isError"] and '"frontmost"' in t[0], "active_app on Apple TV says which app is in front, or that it can't tell")
 
+r, t, _ = c.call("sidecar", action="recover", device="Fake iPad")
+c.check(not r["isError"] and sent("process", "terminate", "PAD", "77"), "sidecar recover quits the iPad's SidecarRelay through Device Hub")
+r, t, _ = c.call("sidecar", action="recover", device="Fake iPhone")
+c.check(r["isError"], "sidecar recover refuses a device that isn't an iPad")
+r, t, _ = c.call("sidecar", action="list")
+c.check(not r["isError"] and '"available"' in t[0], "sidecar list answers (no iPad nearby on CI)")
+r, t, _ = c.call("list_devices", include_capture=False)
+c.check(not r["isError"], "the server answers after the Sidecar calls")
+
 c.finish()

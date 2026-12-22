@@ -207,6 +207,12 @@ public final class FleetTools: ToolProvider {
         ToolDefinition(name: "pair_device", title: "Pair device",
                        description: "Pairs this Mac with a device in Xcode's CoreDevice (devicectl manage pair). An iPhone or iPad asks to Trust this Mac; an Apple TV, Apple Watch or Vision Pro shows a code (for Apple TV, appletv_developer_pair_start and appletv_developer_pair_finish pair with a PIN without Xcode).",
                        inputSchema: schema(["unpair": b("Remove the pairing instead. Default false.")])),
+        ToolDefinition(name: "sidecar", title: "Sidecar (iPad as a Mac display)",
+                       description: "Uses an iPad as a second display for this Mac through Sidecar, as the Display menu does. Actions: list (iPads available and connected), status (connected iPads and their displays), connect, disconnect, arrange (put the iPad's display left, right, above or below the main display), recover (when Sidecar is stuck: quits the iPad's Sidecar service through Device Hub; the iPad must be paired in Xcode). The iPad must be unlocked and near the Mac or on its cable.",
+                       inputSchema: schema(["action": ["type": "string", "enum": ["list", "status", "connect", "disconnect", "arrange", "recover"], "description": "Default list."],
+                                            "ipad": s("The iPad's name as list shows it. Default: the only one."),
+                                            "transport": ["type": "string", "enum": ["auto", "wired", "wifi", "peer_to_peer"], "description": "For connect. Default auto. wired needs the cable and stays wired until disconnected."],
+                                            "position": ["type": "string", "enum": ["left", "right", "above", "below"], "description": "For arrange."]])),
     ]
 
     public static var nativeTools: [ToolDefinition] { fleetTools + touchTools }
@@ -260,6 +266,7 @@ public final class FleetTools: ToolProvider {
                 return .text(try devicectl.ddiServices(device: d, mount: try args.bool("mount") ?? false).jsonString(pretty: true))
             case "carplay": return try await carPlay(args)
             case "record_screen": return try recordScreen(args)
+            case "sidecar": return try sidecar(args)
             case "pair_device":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
                 let unpair = try args.bool("unpair") ?? false
@@ -721,6 +728,64 @@ public final class FleetTools: ToolProvider {
 
     func captureSubcommand(containing word: String) -> String? {
         captureSubcommands().first { $0.lowercased().contains(word) }
+    }
+
+    // MARK: Sidecar
+
+    func sidecar(_ args: Args) throws -> ToolResult {
+        let action = (try args.string("action") ?? "list").lowercased()
+        let name = try args.string("ipad")
+        func list(_ ds: [Sidecar.Device]) -> JSONValue {
+            .array(ds.map { d in
+                var o: [String: JSONValue] = ["name": .string(d.name)]
+                if let i = d.identifier { o["identifier"] = .string(i) }
+                if let m = d.model { o["model"] = .string(m) }
+                return .object(o)
+            })
+        }
+        switch action {
+        case "list", "status":
+            let o: JSONValue = ["available": list(try Sidecar.available()), "connected": list(try Sidecar.connected()),
+                                "displays": .array(Sidecar.displays().map(Sidecar.describe))]
+            return .text(o.jsonString(pretty: true))
+        case "connect":
+            let d = try Sidecar.find(name, in: try Sidecar.available())
+            let t: Sidecar.Transport
+            switch (try args.string("transport") ?? "auto").lowercased() {
+            case "wired", "cable", "usb": t = .wired
+            case "wifi", "wi-fi", "infrastructure": t = .wifi
+            case "peer_to_peer", "awdl": t = .peerToPeer
+            default: t = .auto
+            }
+            try Sidecar.connect(d, transport: t)
+            return .text("\(d.name) is now a display of this Mac.\n" + JSONValue.array(Sidecar.displays().map(Sidecar.describe)).jsonString(pretty: true))
+        case "disconnect":
+            let d = try Sidecar.find(name, in: try Sidecar.connected())
+            try Sidecar.disconnect(d)
+            return .text("Disconnected \(d.name) from Sidecar.")
+        case "arrange":
+            let pos = try args.requireString("position")
+            guard let id = Sidecar.displays().first else { throw ToolError("No Sidecar display is connected. Use sidecar connect first.") }
+            try Sidecar.arrange(id, position: pos)
+            return .text("Moved the iPad's display \(pos) of the main display.\n" + Sidecar.describe(id).jsonString(pretty: true))
+        case "recover":
+            // The iPad's SidecarRelay can wedge; quitting it through Device Hub resets Sidecar.
+            let query = try args.string("device") ?? name ?? "iPadOS"
+            let d = try router.resolve(query)
+            guard d.devicePlatform == .iPadOS else { throw ToolError("\(d.name) isn't an iPad. Pass device with the iPad's name from list_devices.") }
+            let r = try devicectl.runAny(["device", "info", "processes", "--device", d.identifier], timeout: 60, json: true)
+            let procs = r.json?["result"]?["runningProcesses"]?.arrayValue ?? []
+            guard let p = procs.first(where: { ($0["executable"]?.stringValue ?? "").contains("SidecarRelay") }),
+                  let pid = p["processIdentifier"]?.intValue else {
+                return .text("SidecarRelay isn't running on \(d.name), so there was nothing to reset. Try sidecar connect.")
+            }
+            var k = try devicectl.runAny(["device", "process", "terminate", "--device", d.identifier, "--pid", String(pid), "--kill"], timeout: 60, json: true)
+            if k.status != 0 { k = try devicectl.runAny(["device", "process", "terminate", "--device", d.identifier, "--pid", String(pid)], timeout: 60, json: true) }
+            if k.status != 0 { throw ToolError("devicectl couldn't quit SidecarRelay on \(d.name): \((k.stderr.isEmpty ? k.stdout : k.stderr).prefix(500))") }
+            return .text("Quit SidecarRelay (pid \(pid)) on \(d.name); iPadOS starts it again. Try sidecar connect now.")
+        default:
+            throw ToolError("action must be list, status, connect, disconnect, arrange or recover.")
+        }
     }
 
     // MARK: CarPlay and other secondary displays

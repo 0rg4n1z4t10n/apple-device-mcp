@@ -97,7 +97,8 @@ if cmd.startswith("device info displays"):
 if cmd.startswith("device info apps"):
     finish({"apps": APPS})
 if cmd.startswith("device info processes"):
-    finish({"runningProcesses": [{"processIdentifier": 42, "executable": "file:///private/var/containers/Bundle/Application/X/Demo.app/Demo"}]})
+    finish({"runningProcesses": [{"processIdentifier": 42, "executable": "file:///private/var/containers/Bundle/Application/X/Demo.app/Demo"},
+                                 {"processIdentifier": 77, "executable": "file:///usr/libexec/SidecarRelay"}]})
 if cmd.startswith("device info ddiServices"):
     finish({"services": ["com.apple.coredevice.screencaptureservice", "com.apple.coredevice.hid.indigo"]})
 if cmd.startswith("device capture screenshot"):

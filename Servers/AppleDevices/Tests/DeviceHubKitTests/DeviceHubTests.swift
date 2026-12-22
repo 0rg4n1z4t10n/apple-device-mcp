@@ -275,6 +275,6 @@ final class DeviceHubTests: XCTestCase {
         XCTAssertTrue(r.calls.contains(["simctl", "openurl", "SIM-18", "https://example.com"]))
         let stopped = await fleet.call(name: "open_url", arguments: ["device": "iPhone 17", "url": "https://example.com"])
         XCTAssertTrue(stopped.isError)
-        XCTAssertTrue("\(stopped)".contains("isn't running"), "\(stopped)")
+        XCTAssertTrue("\(stopped)".contains("simulator that isn"), "\(stopped)")
     }
 }

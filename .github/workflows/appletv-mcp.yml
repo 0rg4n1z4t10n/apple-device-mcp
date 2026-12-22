@@ -51,6 +51,9 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
 
+      - name: Patch pyatv so play_url works on tvOS 26.2 and later
+        run: python scripts/patch_pyatv.py
+
       - name: Fetch pyatv's fake Apple TV for end-to-end tests
         run: |
           V="$(python -c 'import importlib.metadata as m; print(m.version("pyatv"))')"
@@ -63,6 +66,8 @@ jobs:
           echo "PYATV_SOURCE=$SRC/fake" >> "$GITHUB_ENV"
 
       - name: Unit, protocol and end-to-end tests (source)
+        env:
+          APPLETV_EXPECT_PATCHED_PYATV: "1"
         run: python -m pytest -v
 
       - name: Build package

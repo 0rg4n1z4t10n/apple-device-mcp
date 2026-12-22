@@ -15,3 +15,9 @@ share one bundled Python runtime folder.
 Third-party components include pyatv (MIT), the MCP Python SDK (MIT), Pillow (MIT-CMU),
 pymobiledevice3 (GPL-3.0-or-later) and their dependencies, each under its own license; their
 license files are inside `_internal/*.dist-info`.
+
+## pyatv play_url patch
+
+`patches/pyatv-0.18-airplay-play-url.patch` is adapted from pyatv pull request 2846 (AirPlay 2
+remote-control queue for playing URLs on tvOS 26.2 and later; commits by jlacivita). pyatv is MIT
+licensed. The build applies it to pyatv 0.18.0 with `scripts/patch_pyatv.py`.

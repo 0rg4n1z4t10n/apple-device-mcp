@@ -462,6 +462,73 @@ async def volume(level: Optional[float] = None, step: Optional[Literal["up", "do
     return f"Volume: {atv.audio.volume:.0f}"
 
 
+# --------------------------------------------------------------------------- playing media on the TV
+
+_playing: dict[str, asyncio.Task] = {}
+
+
+def _pyatv_can_play_url() -> bool:
+    """Whether pyatv carries the AirPlay 2 remote-control queue that tvOS 26.2 and later need."""
+    try:
+        from pyatv.protocols.raop.protocols import airplayv2
+
+        return hasattr(airplayv2.AirPlayV2, "setup_url_stream")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@tool()
+async def play_media(source: str, position: float = 0.0, device: Optional[str] = None) -> str:
+    """Play a video or audio file on the Apple TV over AirPlay: an http(s) URL the TV can reach, or a
+    file on this Mac (served to the TV from here). Returns once playback has started; it keeps
+    playing until it ends or stop_media. Needs the TV paired for AirPlay (pair_start with protocol
+    airplay). Protected (DRM) video shows black.
+    """
+    if not _pyatv_can_play_url():
+        raise ToolError("This build's AirPlay player lacks the fix tvOS 26.2 and later need for playing URLs.")
+    path = os.path.expanduser(source)
+    if not source.lower().startswith(("http://", "https://")):
+        if not os.path.isfile(path):
+            raise ValueError(f"{source} is neither an http(s) URL nor a file on this Mac.")
+        source = path
+    atv = await remote.connect(device)
+    key = device or "default"
+    old = _playing.pop(key, None)
+    if old and not old.done():
+        old.cancel()
+    task = asyncio.create_task(atv.stream.play_url(source, position=max(0.0, position)))
+    _playing[key] = task
+    # play_url only returns when the media ends: wait a little for an early failure, then report.
+    done, _ = await asyncio.wait({task}, timeout=8)
+    if done:
+        exc = task.exception()
+        if exc is not None:
+            if "auth" in str(exc).lower() or isinstance(exc, pyatv_exceptions.AuthenticationError):
+                raise ToolError(f"The Apple TV turned AirPlay down ({exc}). Pair it for AirPlay with pair_start (protocol airplay) and pair_finish.")
+            raise ToolError(f"The Apple TV didn't play {source}: {type(exc).__name__}: {exc}")
+        return f"Played {source} to the end."
+    return f"Playing {source} on the Apple TV" + (f" from {position:.0f} s" if position else "") + ". Use stop_media to stop it."
+
+
+@tool()
+async def stop_media(device: Optional[str] = None) -> str:
+    """Stop what play_media started on the Apple TV."""
+    key = device or "default"
+    task = _playing.pop(key, None)
+    stopped = False
+    if task and not task.done():
+        task.cancel()
+        stopped = True
+    try:
+        atv = await remote.connect(device)
+        await atv.remote_control.stop()
+        stopped = True
+    except Exception as e:  # noqa: BLE001
+        if not stopped:
+            raise ToolError(f"Nothing was stopped: {e}") from e
+    return "Stopped playback."
+
+
 # --------------------------------------------------------------------------- seeing the screen
 
 

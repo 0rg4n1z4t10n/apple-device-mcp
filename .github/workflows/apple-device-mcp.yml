@@ -53,7 +53,7 @@ jobs:
 
   build:
     needs: [version, appletv]
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 45
     defaults:
       run:
@@ -108,7 +108,7 @@ jobs:
   # Unsigned WebDriverAgent runners for real iPhones/iPads and Apple TVs (appium/WebDriverAgent, BSD-3-Clause).
   # Required: a release always carries both runners and the re-sign script.
   wda:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -155,7 +155,7 @@ jobs:
   # Drives iPhone and iPad simulators end to end through the server (found through simctl) and
   # WebDriverAgent (XCTest) running in the simulator.
   e2e-simulator:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -204,7 +204,7 @@ jobs:
   # Drives an Apple TV simulator: Siri Remote buttons and the element tree through WebDriverAgent's
   # tvOS runner, screenshots, apps and recordings through simctl.
   e2e-tvos-simulator:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -250,7 +250,7 @@ jobs:
   # screenshots, OCR, apps, links, clipboard, recordings and clean refusals. (iPhone, iPad and
   # Apple TV simulators run the same simctl checks in their own end-to-end jobs.)
   fleet-simulators:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 75
     strategy:
       fail-fast: false

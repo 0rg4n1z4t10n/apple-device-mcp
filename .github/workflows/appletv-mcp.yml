@@ -28,7 +28,7 @@ permissions:
 jobs:
   build:
     name: Apple TV server
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 45
     defaults:
       run:

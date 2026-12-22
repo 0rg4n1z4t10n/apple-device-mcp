@@ -55,7 +55,7 @@ extension FleetTools {
                                                                       kCGImageSourceThumbnailMaxPixelSize: 2048,
                                                                       kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
         let out = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }

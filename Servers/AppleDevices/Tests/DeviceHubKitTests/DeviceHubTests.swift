@@ -231,4 +231,48 @@ final class DeviceHubTests: XCTestCase {
         let swipe = await fleet.call(name: "swipe", arguments: ["from_x": 1, "from_y": 1, "to_x": 2, "to_y": 2])
         XCTAssertTrue(swipe.isError)
     }
+
+    /// Xcode 27's devicectl lists simulators beside real devices ("sameMachine"). They are
+    /// marked as simulators, a booted one is reached through simctl, and with no device named a
+    /// real device is picked.
+    func testDevicectlListsSimulators() async throws {
+        final class Runner: CommandRunner, @unchecked Sendable {
+            var calls: [[String]] = []
+            func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (status: Int32, stdout: String, stderr: String) {
+                calls.append(arguments)
+                if arguments.starts(with: ["simctl", "list", "devices", "booted", "-j"]) {
+                    return (0, #"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":[{"udid":"SIM-18","name":"iPhone 18 Pro","state":"Booted"}]}}"#, "")
+                }
+                if let i = arguments.firstIndex(of: "--json-output") {
+                    let json = #"""
+                    {"result":{"devices":[
+                     {"identifier":"PHONE","deviceProperties":{"name":"Pedro's iPhone","osVersionNumber":"27.2.1"},
+                      "hardwareProperties":{"udid":"00008120-X","platform":"iOS","deviceType":"iPhone","reality":"physical"},
+                      "connectionProperties":{"tunnelState":"connected","transportType":"localNetwork","pairingState":"paired"}},
+                     {"identifier":"SIM-17","deviceProperties":{"name":"iPhone 17","osVersionNumber":"27.2"},
+                      "hardwareProperties":{"udid":"SIM-17","platform":"iOS","deviceType":"iPhone","reality":"virtual"},
+                      "connectionProperties":{"tunnelState":"disconnected","transportType":"sameMachine","pairingState":"paired"}},
+                     {"identifier":"SIM-18","deviceProperties":{"name":"iPhone 18 Pro","osVersionNumber":"27.2"},
+                      "hardwareProperties":{"udid":"SIM-18","platform":"iOS","deviceType":"iPhone"},
+                      "connectionProperties":{"tunnelState":"disconnected","transportType":"sameMachine","pairingState":"paired"}}]}}
+                    """#
+                    try json.write(toFile: arguments[i + 1], atomically: true, encoding: .utf8)
+                }
+                return (0, "", "")
+            }
+        }
+        let r = Runner()
+        let fleet = FleetTools(config: ServerConfig(), devicectl: Devicectl(runner: r), simctl: Simctl(runner: r))
+        let devices = try fleet.router.devices()
+        XCTAssertEqual(devices.map(\.identifier), ["PHONE", "SIM-18", "SIM-17"])
+        XCTAssertEqual(devices.map(\.isSimulator), [false, true, true])
+        XCTAssertEqual(devices.map(\.isConnected), [true, true, false])
+        XCTAssertEqual(try DeviceRouter.pick(devices, query: nil).identifier, "PHONE")
+        let booted = await fleet.call(name: "open_url", arguments: ["device": "iPhone 18 Pro", "url": "https://example.com"])
+        XCTAssertFalse(booted.isError, "\(booted)")
+        XCTAssertTrue(r.calls.contains(["simctl", "openurl", "SIM-18", "https://example.com"]))
+        let stopped = await fleet.call(name: "open_url", arguments: ["device": "iPhone 17", "url": "https://example.com"])
+        XCTAssertTrue(stopped.isError)
+        XCTAssertTrue("\(stopped)".contains("isn't running"), "\(stopped)")
+    }
 }

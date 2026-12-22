@@ -440,6 +440,9 @@ public final class FleetTools: ToolProvider {
     func simulator(short: String, iphoneName: String, device d: DeviceInfo, args: Args, arguments: [String: JSONValue]) async throws -> ToolResult {
         let sim = try requireSimctl()
         let udid = d.identifier
+        guard d.isConnected || short == "device_details" else {
+            throw ToolError("\(d.name) is a simulator that isn't running. Start it in Xcode or the Simulator app (or: xcrun simctl boot \(udid)), then try again.")
+        }
         let p = d.devicePlatform
         let touch = p.hasTouchScreen
         func app(_ args: Args) throws -> String {

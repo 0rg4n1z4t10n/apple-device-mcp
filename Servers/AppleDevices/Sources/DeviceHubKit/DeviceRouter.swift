@@ -87,7 +87,17 @@ public final class DeviceRouter {
             if sims.isEmpty { throw error }
             list = []
         }
-        list += sims.filter { s in !list.contains { $0.udid == s.udid } }
+        // devicectl (Xcode 27) lists simulators as well, booted or not. A booted one is reached
+        // through simctl, so its simctl entry replaces devicectl's; the rest stay, marked as
+        // simulators that aren't running.
+        func same(_ a: DeviceInfo, _ b: DeviceInfo) -> Bool {
+            let ids = [a.identifier, a.udid].compactMap { $0?.uppercased() }
+            return ids.contains(b.identifier.uppercased()) || (b.udid.map { ids.contains($0.uppercased()) } ?? false)
+        }
+        list = list.map { d in sims.first { same(d, $0) } ?? d }
+        list += sims.filter { s in !list.contains { same($0, s) } }
+        // Real devices first, then running simulators, then the rest.
+        list = list.filter { !$0.isSimulator } + list.filter { $0.isSimulator && $0.isConnected } + list.filter { $0.isSimulator && !$0.isConnected }
         lock.lock(); cache = (Date(), list); lock.unlock()
         return list
     }
@@ -121,6 +131,9 @@ public final class DeviceRouter {
         if devices.count == 1 { return devices[0] }
         let connected = devices.filter(\.isConnected)
         if connected.count == 1 { return connected[0] }
+        // A real device is what people mean when they don't say: simulators only when named.
+        let real = connected.filter { !$0.isSimulator }
+        if real.count == 1 { return real[0] }
         if devices.isEmpty {
             throw NotFound(query: nil, known: [])
         }

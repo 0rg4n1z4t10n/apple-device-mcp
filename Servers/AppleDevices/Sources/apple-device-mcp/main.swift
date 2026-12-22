@@ -161,6 +161,22 @@ case "doctor":
     if let helper {
         let n = helper.tools().count
         print(n > 0 ? "Apple TV helper: \(n) tools from \(helper.executable)" : "Apple TV helper: unavailable (\(helper.lastError ?? helper.executable))")
+        // No Apple TV among Xcode's devices: say whether one is on the network and how to pair it.
+        let listed = r.content.contains { if case let .text(t) = $0 { return t.contains("\"tvOS\"") }; return false }
+        if n > 0 && !listed {
+            let found = helper.call("discover", arguments: ["timeout": 5], timeout: 30)
+            var names: [String] = []
+            for case let .text(t) in found.content {
+                if let v = try? JSONValue.parse(Data(t.utf8)) {
+                    for tv in v["devices"]?.arrayValue ?? v.arrayValue ?? [] { let kind = ((tv["os"]?.stringValue ?? "") + " " + (tv["model"]?.stringValue ?? "")).lowercased()
+                        if kind.contains("tv"), let nm = tv["name"]?.stringValue { names.append(nm) } }
+                }
+            }
+            print(names.isEmpty
+                  ? "No Apple TV is paired with Xcode, and none answered on the network."
+                  : "On the network but not paired with Xcode: \(names.joined(separator: ", ")).")
+            print("To pair an Apple TV: on the TV open Settings > Remotes and Devices > Remote App and Devices; on the Mac open Xcode > Window > Devices and Simulators, pick the Apple TV under Discovered, press Pair and type the code the TV shows. Then turn on Settings > Privacy & Security > Developer Mode on the TV and run doctor again.")
+        }
     }
     exit(r.isError ? 1 : 0)
 default:

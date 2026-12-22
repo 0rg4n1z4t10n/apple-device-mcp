@@ -47,6 +47,8 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
         for media in [AVMediaType.muxed, AVMediaType.video] {
             let s = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: media, position: .unspecified)
             for d in s.devices where !seen.contains(d.uniqueID) {
+                // Continuity Camera shows a nearby iPhone's camera ("… Camera"), not its screen.
+                if isContinuityCamera(d) { continue }
                 // Webcams and capture cards are video devices too; screens of Apple devices are
                 // made by Apple and aren't the Mac's own camera.
                 let m = (d.modelID + " " + d.localizedName + " " + d.manufacturer).lowercased()
@@ -56,6 +58,14 @@ public final class USBScreenCapture: NSObject, AVCaptureVideoDataOutputSampleBuf
             }
         }
         return out
+    }
+
+    static func isContinuityCamera(_ d: AVCaptureDevice) -> Bool {
+        if #available(macOS 14.0, *), d.deviceType == .continuityCamera { return true }
+        if #available(macOS 13.0, *), d.isContinuityCamera { return true }
+        // A screen offers sound and picture together; a camera only picture. A phone camera is
+        // named "<name> Camera" and modeled by its hardware id, a screen by "iOS Device".
+        return !d.hasMediaType(.muxed) && d.localizedName.hasSuffix(" Camera") && !d.modelID.lowercased().contains("ios device")
     }
 
     static func isTV(_ d: AVCaptureDevice) -> Bool {

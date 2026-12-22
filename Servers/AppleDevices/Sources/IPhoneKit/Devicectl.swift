@@ -103,7 +103,12 @@ public enum DevicectlParser {
                 transport: cp?["transportType"]?.stringValue,
                 pairingState: cp?["pairingState"]?.stringValue,
                 tunnelIPAddress: cp?["tunnelIPAddress"]?.stringValue,
-                capabilities: (d["capabilities"]?.arrayValue ?? []).compactMap { $0["featureIdentifier"]?.stringValue }
+                capabilities: (d["capabilities"]?.arrayValue ?? []).compactMap { $0["featureIdentifier"]?.stringValue },
+                // Xcode 27's devicectl lists simulators too: they run on this Mac ("sameMachine")
+                // and their hardware is "virtual".
+                isSimulator: cp?["transportType"]?.stringValue == "sameMachine"
+                    || hp?["reality"]?.stringValue == "virtual"
+                    || d["simulator"]?.boolValue == true
             )
         }
     }

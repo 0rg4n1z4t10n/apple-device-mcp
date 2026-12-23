@@ -58,7 +58,7 @@ public final class RemoteMacs {
             let rest = host[host.index(after: close)...]
             return (h, rest.hasPrefix(":") ? UInt16(rest.dropFirst()) ?? 5900 : 5900)
         }
-        let parts = host.split(separator: ":")
+        let parts = host.split(separator: ":", omittingEmptySubsequences: false)
         if parts.count == 2, let p = UInt16(parts[1]) { return (String(parts[0]), p) }
         return (host, 5900)
     }

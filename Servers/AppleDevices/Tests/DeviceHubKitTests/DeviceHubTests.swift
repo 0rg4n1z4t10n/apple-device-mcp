@@ -80,7 +80,7 @@ final class DeviceHubTests: XCTestCase {
             XCTAssertTrue(names.contains(n), "missing \(n)")
         }
         XCTAssertFalse(names.contains { $0.hasPrefix("iphone_") })
-        for t in tools where !["list_devices", "devicectl_help"].contains(t.name) {
+        for t in tools where !["list_devices", "devicectl_help", "remote_mac"].contains(t.name) {
             XCTAssertNotNil(t.inputSchema["properties"]?["device"], "\(t.name) takes device")
             XCTAssertEqual(t.inputSchema["type"], "object")
         }

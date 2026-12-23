@@ -85,6 +85,8 @@ c.check(not r["isError"] and sent("manage", "pair", "VISION"), "pair_device")
 for name, args in [("swipe", dict(device="Fake Watch", from_x=1, from_y=1, to_x=2, to_y=2)),
                    ("remote", dict(device="Fake Apple TV", buttons=["select"])),
                    ("hid_button", dict(device="Fake Watch", usage_page=12, usage_code=64)),
+                   ("crown", dict(device="Fake Watch")),
+                   ("crown", dict(device="Fake Watch", action="turn")),
                    ("type_text", dict(device="Fake Vision Pro", text="hi")),
                    ("tap", dict(device="Fake HomeView", x=10, y=10))]:
     r, t, _ = c.call(name, **args)

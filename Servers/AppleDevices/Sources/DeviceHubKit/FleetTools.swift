@@ -113,7 +113,7 @@ public final class FleetTools: ToolProvider {
                 .replacingOccurrences(of: "the iPhone", with: "the device")
             let generalNamed = Self.renameTools(general)
             if short == "press_button" {
-                t.description = "Presses a hardware button. iPhone/iPad: home, volume_up, volume_down. Apple TV: any Siri Remote button (see remote). Others: use hid_button."
+                t.description = "Presses a hardware button. iPhone/iPad: home, volume_up, volume_down. Apple TV: any Siri Remote button (see remote). Apple Watch: crown (Digital Crown, also the crown tool) or side. Others: use hid_button."
                 t.inputSchema = withDevice(IPhoneTools.schema(["button": ["type": "string", "description": "Button name."]], required: ["button"]))
             } else if anyPlatform.contains(short) {
                 t.description = generalNamed
@@ -182,6 +182,12 @@ public final class FleetTools: ToolProvider {
                                             "action": ["type": "string", "enum": ["single", "double", "hold"], "description": "single (default), double or hold (about 1 s, for context menus)."],
                                             "delay": n("Seconds between presses. Default 0.3."),
                                             "screenshot_after": b("Return a screenshot afterwards. Default false.")], required: ["buttons"])),
+        ToolDefinition(name: "crown", title: "Digital Crown",
+                       description: "Apple Watch (watchOS 27, through Device Hub): press the Digital Crown, double-press it, or turn it. Turning scrolls the screen by the amount given, as a swipe, since Device Hub's own crown events aren't confirmed yet. The side button is press_button side.",
+                       inputSchema: schema(["action": ["type": "string", "enum": ["press", "double_press", "turn"], "description": "press (default), double_press, or turn."],
+                                            "direction": ["type": "string", "enum": ["up", "down"], "description": "For turn: up scrolls toward the top, down (default) further down."],
+                                            "amount": n("For turn: how far, in screenshot pixels. Default half the screen."),
+                                            "screenshot_after": b("Return a screenshot afterwards. Default false.")])),
         ToolDefinition(name: "hid_button", title: "HID button",
                        description: "Sends any HID button (usage page and usage code) to any device through Device Hub's HID service, for buttons no other tool names: for example 0x0C/0x30 power, 0x0C/0xE9 volume up, 0x0C/0x40 menu/home, 0x0C/0x223 TV/home on Apple TV.",
                        inputSchema: schema(["usage_page": ["type": "integer", "description": "HID usage page, for example 12 (0x0C, consumer)."],
@@ -287,6 +293,7 @@ public final class FleetTools: ToolProvider {
                                                          expectReply: try args.bool("expect_reply") ?? true, timeout: min(try args.double("timeout") ?? 15, 120))
                 return .text(out.jsonString(pretty: true))
             case "remote": return try await remote(args)
+            case "crown": return try await crown(args, arguments)
             case "hid_button":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
                 guard let page = try args.int("usage_page"), let code = try args.int("usage_code"), page >= 0, code >= 0 else {
@@ -317,6 +324,43 @@ public final class FleetTools: ToolProvider {
         } catch {
             return .error(String(describing: error))
         }
+    }
+
+    /// watchOS 27 offers Device Hub's digitizer: the touch tools drive the watch face.
+    static func watchTakesTouch(_ d: DeviceInfo) -> Bool {
+        d.devicePlatform == .watchOS && !d.isSimulator && d.capabilities.contains { $0.contains("remote.hid.digitizer") }
+    }
+
+    static let watchTouchTools: Set<String> = ["tap", "tap_text", "double_tap", "long_press", "swipe", "scroll", "wait_for", "read_screen", "screenshot"]
+
+    func crown(_ args: Args, _ arguments: [String: JSONValue]) async throws -> ToolResult {
+        let d = try router.resolve(try args.string("device") ?? "watchOS")
+        guard d.devicePlatform == .watchOS else {
+            throw ToolError("\(d.name) is \(d.devicePlatform.rawValue); the Digital Crown is on Apple Watch.")
+        }
+        let action = (try args.string("action") ?? "press").lowercased()
+        var result: ToolResult
+        switch action {
+        case "press", "double_press":
+            for i in 0..<(action == "double_press" ? 2 : 1) {
+                if i > 0 { try await Task.sleep(nanoseconds: 150_000_000) }
+                try withLink(d) { try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: 0x0C, usageCode: 0x40, hold: 0.08) }
+            }
+            result = .text(action == "press" ? "Pressed the Digital Crown on \(d.name)." : "Double-pressed the Digital Crown on \(d.name).")
+        case "turn":
+            guard Self.watchTakesTouch(d) else {
+                throw ToolError("\(d.name) doesn't offer Device Hub touch input (watchOS 27 with Developer Mode), so the crown can't be turned from here.")
+            }
+            var a: [String: JSONValue] = ["direction": .string((try args.string("direction") ?? "down").lowercased() == "up" ? "up" : "down"),
+                                          "device": .string(d.identifier)]
+            if let amount = arguments["amount"] { a["amount"] = amount }
+            result = await touchTools(for: d).call(name: "iphone_scroll", arguments: a)
+            if result.isError { return Self.withToolNames(result) }
+            result = .text("Turned the Digital Crown on \(d.name) (as a scroll on the screen).")
+        default:
+            throw ToolError("action must be press, double_press or turn.")
+        }
+        return try await withScreenshot(result, d, args: args, default: false)
     }
 
     /// With APPLE_DEVICE_MCP_ALLOWED_DEVICES set, the tools that reach a device without the
@@ -429,6 +473,9 @@ public final class FleetTools: ToolProvider {
             if short == "press_button" { return await touchTools(for: device).call(name: "iphone_press_button", arguments: forward) }
             return await touchTools(for: device).call(name: iphoneName, arguments: forward)
         }
+        if Self.watchTakesTouch(device), Self.watchTouchTools.contains(short) {
+            return await touchTools(for: device).call(name: iphoneName, arguments: forward)
+        }
         return try await nonTouch(short: short, iphoneName: iphoneName, device: device, args: args, arguments: forward)
     }
 
@@ -480,7 +527,7 @@ public final class FleetTools: ToolProvider {
             if platform == .tvOS {
                 return try await remote(Args(["buttons": .array([.string(button)]), "device": .string(d.identifier)]))
             }
-            let map: [String: (UInt64, UInt64)] = ["home": (0x0C, 0x40), "menu": (0x0C, 0x40), "volume_up": (0x0C, 0xE9), "volume_down": (0x0C, 0xEA),
+            let map: [String: (UInt64, UInt64)] = ["home": (0x0C, 0x40), "menu": (0x0C, 0x40), "crown": (0x0C, 0x40), "volume_up": (0x0C, 0xE9), "volume_down": (0x0C, 0xEA),
                                                    "power": (0x0C, 0x30), "side": (0x0C, 0x30), "mute": (0x0C, 0xE2)]
             guard let (page, code) = map[button.lowercased()] ?? Self.tvButtons[button.lowercased()] else {
                 throw ToolError("Unknown button \(button) for \(platform.rawValue); use hid_button with a usage page and code.")

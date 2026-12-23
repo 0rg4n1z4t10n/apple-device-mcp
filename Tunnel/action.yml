@@ -1,18 +1,24 @@
 name: Apple device tunnel
 description: >
-  Connect this job to the Apple devices shared by a Mac running `apple-device-tunnel host serve`.
-  The job proves who it is with its GitHub OIDC token (needs `permissions: id-token: write`), so
-  no secret is stored in the repository.
+  Optional helper: connect a GitHub Actions job to the Apple devices shared by a Mac running
+  `apple-device-tunnel host serve`. The job proves who it is with a client key the host allows
+  (key input, e.g. from a secret you add), or, if you choose, with its GitHub OIDC token
+  (auth: github-oidc, `permissions: id-token: write`, and an allow-github rule on the host).
 inputs:
   url:
     description: >
       The host's address as its front door prints it (https://devices.example.com,
-      https://NAME.trycloudflare.com, https://MAC.TAILNET.ts.net) or a wss:// address. Keep it in a
-      repository variable; with a quick tunnel the host updates that variable itself.
+      https://NAME.trycloudflare.com, https://MAC.TAILNET.ts.net) or a wss:// address.
     required: true
   host-key:
     description: The host's public key, adtpub1:... (public; pins the host)
     required: true
+  key:
+    description: A client key file's contents (from `apple-device-tunnel keygen`), for key auth
+    default: ""
+  auth:
+    description: "key (default) or github-oidc"
+    default: key
   usbmux:
     description: Start a usbmuxd socket and export USBMUXD_SOCKET_ADDRESS (true/false)
     default: "false"
@@ -43,9 +49,20 @@ runs:
       env:
         APPLE_DEVICE_TUNNEL_URL: ${{ inputs.url }}
         APPLE_DEVICE_TUNNEL_HOST_KEY: ${{ inputs.host-key }}
+        KEY: ${{ inputs.key }}
+        AUTH: ${{ inputs.auth }}
       run: |
         echo "APPLE_DEVICE_TUNNEL_URL=$APPLE_DEVICE_TUNNEL_URL" >> "$GITHUB_ENV"
         echo "APPLE_DEVICE_TUNNEL_HOST_KEY=$APPLE_DEVICE_TUNNEL_HOST_KEY" >> "$GITHUB_ENV"
+        if [ "$AUTH" = github-oidc ]; then
+          echo "APPLE_DEVICE_TUNNEL_AUTH=github-oidc" >> "$GITHUB_ENV"
+          export APPLE_DEVICE_TUNNEL_AUTH=github-oidc
+        else
+          [ -n "$KEY" ] || { echo "::error::the key input is empty (or set auth: github-oidc)"; exit 1; }
+          export APPLE_DEVICE_TUNNEL_KEY_FILE="$RUNNER_TEMP/apple-device-tunnel/client.key"
+          (umask 077; printf '%s\n' "$KEY" > "$APPLE_DEVICE_TUNNEL_KEY_FILE")
+          echo "APPLE_DEVICE_TUNNEL_KEY_FILE=$APPLE_DEVICE_TUNNEL_KEY_FILE" >> "$GITHUB_ENV"
+        fi
         bin="$RUNNER_TEMP/apple-device-tunnel/apple-device-tunnel"
         "$bin" devices | tee "$RUNNER_TEMP/apple-device-tunnel/devices.json"
         { echo 'devices<<ADT_EOF'; cat "$RUNNER_TEMP/apple-device-tunnel/devices.json"; echo 'ADT_EOF'; } >> "$GITHUB_OUTPUT"

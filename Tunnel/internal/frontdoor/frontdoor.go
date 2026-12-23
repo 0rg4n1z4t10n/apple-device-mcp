@@ -1,6 +1,7 @@
 // Package frontdoor gives the host a public address without opening ports: it runs and watches
 // cloudflared (a named or a quick Cloudflare tunnel) or Tailscale Funnel, learns the address,
-// and publishes it where clients look (a GitHub Actions repository variable and/or a command).
+// and reports it: `host status`, a plain-text file holding only the address, and an optional
+// command of the user's own that runs whenever the address changes.
 //
 // The front door only carries bytes. Sessions are end-to-end encrypted to the host key, so
 // Cloudflare and Tailscale see ciphertext and can't impersonate the host.
@@ -15,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,17 +51,13 @@ type Config struct {
 	// tailscale-funnel: the public HTTPS port (443, 8443 or 10000).
 	HTTPSPort int `json:"https_port,omitempty"`
 
-	Publish *Publish `json:"publish,omitempty"`
+	// OnChange runs a command of the user's own whenever the address changes.
+	Publish *Publish `json:"on_change,omitempty"`
 }
 
-// Publish says where to put the address whenever it changes.
+// Publish says what to run whenever the address changes.
 type Publish struct {
-	// GitHubVariable is owner/repo/NAME: an Actions repository variable set to the address, so
-	// workflows read it as vars.NAME. Needs a token that may write that repo's variables.
-	GitHubVariable  string `json:"github_variable,omitempty"`
-	GitHubTokenFile string `json:"github_token_file,omitempty"`
-	GitHubAPI       string `json:"github_api,omitempty"` // tests only
-	// Command runs with APPLE_DEVICE_TUNNEL_PUBLIC_URL set.
+	// Command runs with APPLE_DEVICE_TUNNEL_PUBLIC_URL set to the new address.
 	Command []string `json:"command,omitempty"`
 }
 
@@ -83,13 +79,8 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("unknown front door %q (have %s)", c.Kind, strings.Join(Kinds, ", "))
 	}
-	if p := c.Publish; p != nil && p.GitHubVariable != "" {
-		if len(strings.Split(p.GitHubVariable, "/")) != 3 {
-			return errors.New("publish.github_variable must be owner/repo/NAME")
-		}
-		if p.GitHubTokenFile == "" {
-			return errors.New("publish.github_variable needs github_token_file")
-		}
+	if p := c.Publish; p != nil && len(p.Command) == 0 {
+		return errors.New("on_change needs a command")
 	}
 	return nil
 }
@@ -118,6 +109,10 @@ type Runner struct {
 
 // StatePath is where the state is saved.
 func StatePath(dir string) string { return filepath.Join(dir, "front-door.json") }
+
+// URLPath holds only the current public address and a newline (empty while there is none), for
+// scripts of the user's own to read or watch.
+func URLPath(dir string) string { return filepath.Join(dir, "public-url") }
 
 func (r *Runner) setState(f func(*State)) {
 	r.mu.Lock()
@@ -264,6 +259,7 @@ func (r *Runner) runOnce(ctx context.Context) error {
 	}
 	r.Log.Printf("front door %s started: %s", r.Config.Kind, filepath.Base(path))
 	r.setState(func(s *State) { s.Running = true; s.Error = ""; s.Since = time.Now(); s.URL = "" })
+	_ = os.WriteFile(URLPath(r.Dir), nil, 0o644)
 	if fixed != "" {
 		r.found(fixed)
 	}
@@ -287,6 +283,7 @@ func (r *Runner) runOnce(ctx context.Context) error {
 
 func (r *Runner) found(url string) {
 	r.setState(func(s *State) { s.URL = url })
+	_ = os.WriteFile(URLPath(r.Dir), []byte(url+"\n"), 0o644)
 	r.Log.Printf("front door %s: clients use %s", r.Config.Kind, url)
 	if r.OnURL != nil {
 		r.OnURL(url)
@@ -305,68 +302,12 @@ func (r *Runner) found(url string) {
 
 func (r *Runner) publish(url string) error {
 	p := r.Config.Publish
-	var errs []string
-	if p.GitHubVariable != "" {
-		if err := SetGitHubVariable(p, url); err != nil {
-			errs = append(errs, err.Error())
-		} else {
-			r.Log.Printf("front door: set GitHub variable %s", p.GitHubVariable)
-		}
+	cmd := exec.Command(p.Command[0], p.Command[1:]...)
+	cmd.Env = append(os.Environ(), "APPLE_DEVICE_TUNNEL_PUBLIC_URL="+url)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("on_change command: %v: %s", err, bytes.TrimSpace(out))
 	}
-	if len(p.Command) > 0 {
-		cmd := exec.Command(p.Command[0], p.Command[1:]...)
-		cmd.Env = append(os.Environ(), "APPLE_DEVICE_TUNNEL_PUBLIC_URL="+url)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			errs = append(errs, fmt.Sprintf("publish command: %v: %s", err, bytes.TrimSpace(out)))
-		}
-	}
-	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "; "))
-	}
-	return nil
-}
-
-// SetGitHubVariable sets owner/repo/NAME to value, creating it if needed.
-func SetGitHubVariable(p *Publish, value string) error {
-	parts := strings.Split(p.GitHubVariable, "/")
-	owner, repo, name := parts[0], parts[1], parts[2]
-	tok, err := os.ReadFile(p.GitHubTokenFile)
-	if err != nil {
-		return fmt.Errorf("GitHub token: %w", err)
-	}
-	api := p.GitHubAPI
-	if api == "" {
-		api = "https://api.github.com"
-	}
-	do := func(method, url string) (int, string, error) {
-		body, _ := json.Marshal(map[string]string{"name": name, "value": value})
-		req, _ := http.NewRequest(method, url, bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		c := &http.Client{Timeout: 20 * time.Second}
-		resp, err := c.Do(req)
-		if err != nil {
-			return 0, "", err
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return resp.StatusCode, string(b), nil
-	}
-	base := fmt.Sprintf("%s/repos/%s/%s/actions/variables", api, owner, repo)
-	code, msg, err := do("PATCH", base+"/"+name)
-	if err != nil {
-		return err
-	}
-	if code == 404 {
-		code, msg, err = do("POST", base)
-		if err != nil {
-			return err
-		}
-	}
-	if code/100 != 2 {
-		return fmt.Errorf("GitHub variable %s: HTTP %d %s", p.GitHubVariable, code, msg)
-	}
+	r.Log.Printf("front door: on_change command ran for %s", url)
 	return nil
 }
 

@@ -1,55 +1,45 @@
 # Turning on the Cloudflare quick tunnel
 
-What happens on the Mac, what changes in the repository, and what the cloud sandbox needs. Steps
-1 and 2 can be done before the PKG ships the tunnel; the rest need `apple-device-tunnel` installed.
+What happens on the Mac, and what each remote machine needs. Step 1 can be done before the PKG
+ships the tunnel; the rest need `apple-device-tunnel` installed (apple-device-mcp 0.0.11 or later).
 
 ## On the Mac
 
 1. **Install cloudflared** with Cloudflare's own PKG: `cloudflared-arm64.pkg` from
    https://github.com/cloudflare/cloudflared/releases (2026.12.2 is the latest). It installs
    `/usr/local/bin/cloudflared`. No Cloudflare account and no `cloudflared login`.
-2. **Make a fine-grained GitHub token** (github.com > Settings > Developer settings >
-   Fine-grained tokens > Generate new token):
-   - Resource owner: `0rg4n1z4t10n` (the organization may need to approve it).
-   - Repository access: only `0rg4n1z4t10n/apple-device-mcp`.
-   - Repository permissions: **Variables: Read and write**. Nothing else.
-   - Expiry: your choice; when it runs out the Mac logs that it can't update the address.
-   It only lets the Mac rewrite this repository's Actions variables; it can't read code, secrets
-   or push.
-3. **Set up the host** (after installing the PKG):
+2. **Set up the host:**
 
    ```sh
-   apple-device-tunnel host init --name "Pedro's Mac"          # prints the host key; it is public
-   pbpaste | apple-device-tunnel host save-secret github-token  # with the token on the clipboard
-   apple-device-tunnel host allow-github actions 0rg4n1z4t10n/apple-device-mcp \
-       --ref refs/heads/master --ref 'refs/heads/claude/**'
-   apple-device-tunnel host front-door cloudflare-quick \
-       --publish-github-variable 0rg4n1z4t10n/apple-device-mcp/TUNNEL_URL
-   apple-device-tunnel host install-agent                       # runs at login, restarts itself
-   apple-device-tunnel host status                              # shows the trycloudflare.com address
+   apple-device-tunnel host init --name "Pedro's Mac"   # prints the host key; it is public
+   apple-device-tunnel host front-door cloudflare-quick
+   apple-device-tunnel host install-agent                # runs at login, restarts itself
+   apple-device-tunnel host status                       # shows the trycloudflare.com address
    ```
 
    Everything is kept in `~/Library/Application Support/apple-device-mcp/tunnel/`: `host.key`,
-   `host.json`, `github-token` (readable only by you), `front-door.json`, `logs/host.log`.
-   `host uninstall-agent` turns it all off; `host revoke actions` removes the Actions rule.
-4. The Mac must be awake and you logged in for the devices to be reachable.
+   `host.json`, `front-door.json`, `public-url` (only the current address), `logs/host.log`.
+   `host uninstall-agent` turns it all off.
+3. **The address changes** every time the quick tunnel starts (a restart, a reboot, a network
+   change). Read it from `host status` or `public-url`, or add `--on-change /path/to/your-script`
+   to step 2 to run a script of yours with `APPLE_DEVICE_TUNNEL_PUBLIC_URL` set whenever it changes.
+4. **Allow each remote machine**: it runs `apple-device-tunnel keygen --out FILE` and shows you
+   the `adtpub1:...` line; you run `apple-device-tunnel host allow-key NAME adtpub1:...`
+   (optionally `--devices "Pedro's iPhone"`, `--services mcp,devices,usbmux,tcp`).
+   `host revoke NAME` takes it away.
+5. The Mac must be awake and you logged in for the devices to be reachable.
 
-## In the repository
+## On a remote machine
 
-- `TUNNEL_URL` (variable): the Mac creates and updates it itself with the token above, each time
-  the quick tunnel gets a new address.
-- `TUNNEL_HOST_KEY` (variable): the `adtpub1:...` key that `host init` printed. Public; it pins
-  your Mac so a stranger's quick tunnel can't pose as it.
-- A workflow like `Tunnel/examples/real-devices.yml` (`permissions: id-token: write`,
-  `concurrency: real-devices`). Jobs only get in from `master` and `claude/...` branches of this
-  repository; pull requests from forks never get the token they'd need.
+```sh
+export APPLE_DEVICE_TUNNEL_URL=https://NAME.trycloudflare.com   # from host status
+export APPLE_DEVICE_TUNNEL_HOST_KEY=adtpub1:...                 # from host init
+export APPLE_DEVICE_TUNNEL_KEY_FILE=/path/to/client.key         # from keygen
+apple-device-tunnel devices
+claude mcp add apple-devices -- apple-device-tunnel mcp
+```
 
-## For Claude's cloud sandbox
-
-- Network access for `*.trycloudflare.com`. The name changes on each start, so the whole domain
-  is needed; that also lets the sandbox reach anyone else's quick tunnels, which is the price of
-  having no account (a named tunnel needs only one hostname).
-- A client key: the sandbox runs `apple-device-tunnel keygen`, and you allow it once with
-  `apple-device-tunnel host allow-key sandbox adtpub1:...`. The sandbox finds the current address
-  with `github-variable:0rg4n1z4t10n/apple-device-mcp/TUNNEL_URL`.
-- Untested: whether the sandbox's network proxy passes WebSockets to trycloudflare.com.
+For Claude's cloud sandbox this also needs network access for `*.trycloudflare.com`: the name
+changes on each start, so the whole domain is needed, which also lets the sandbox reach anyone
+else's quick tunnels (a named tunnel needs only one hostname). Untested so far: whether the
+sandbox's network proxy passes WebSockets to trycloudflare.com.

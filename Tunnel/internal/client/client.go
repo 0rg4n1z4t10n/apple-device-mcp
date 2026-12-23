@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +25,7 @@ import (
 
 // Options say where the host is and how to prove who we are.
 type Options struct {
-	URL     string        // https://front-door, wss://.../v1/tunnel, a relay's wss://.../v1/connect/{hostID}, or github-variable:owner/repo/NAME
+	URL     string        // https://front-door, wss://.../v1/tunnel, or a relay's wss://.../v1/connect/{hostID}
 	HostKey []byte        // pinned host public key
 	KeyFile string        // client key (key auth); empty for GitHub OIDC
 	GitHub  bool          // use the Actions job's OIDC token
@@ -53,8 +52,11 @@ func (o *Options) FromEnv() error {
 	if o.KeyFile == "" {
 		o.KeyFile = os.Getenv("APPLE_DEVICE_TUNNEL_KEY_FILE")
 	}
-	if o.KeyFile == "" && !o.GitHub && os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL") != "" {
+	if !o.GitHub && os.Getenv("APPLE_DEVICE_TUNNEL_AUTH") == "github-oidc" {
 		o.GitHub = true
+	}
+	if o.GitHub && o.KeyFile != "" {
+		return errors.New("use either a key file or GitHub OIDC, not both")
 	}
 	if o.URL == "" {
 		return errors.New("no host address: set --url or APPLE_DEVICE_TUNNEL_URL")
@@ -63,7 +65,7 @@ func (o *Options) FromEnv() error {
 		return errors.New("no host key: set --host-key or APPLE_DEVICE_TUNNEL_HOST_KEY (from `apple-device-tunnel host init` on the Mac)")
 	}
 	if o.KeyFile == "" && !o.GitHub {
-		return errors.New("no credentials: set --key-file (a key the host allows) or run in a GitHub Actions job with `permissions: id-token: write`")
+		return errors.New("no credentials: set --key-file or APPLE_DEVICE_TUNNEL_KEY_FILE (a key made with `keygen` and allowed on the host); GitHub Actions jobs may instead use --github-oidc")
 	}
 	return nil
 }
@@ -89,55 +91,6 @@ func NormalizeURL(s string) (string, error) {
 		u.Path = "/v1/tunnel"
 	}
 	return u.String(), nil
-}
-
-// ResolveURL turns "github-variable:owner/repo/NAME" into the variable's value (read with
-// GITHUB_TOKEN or GH_TOKEN, or the gh command line), so a client follows a quick tunnel's changing
-// address. Anything else is returned as is.
-func ResolveURL(ctx context.Context, s string) (string, error) {
-	ref, ok := strings.CutPrefix(s, "github-variable:")
-	if !ok {
-		return s, nil
-	}
-	parts := strings.Split(ref, "/")
-	if len(parts) != 3 {
-		return "", fmt.Errorf("github-variable: needs owner/repo/NAME")
-	}
-	path := fmt.Sprintf("repos/%s/%s/actions/variables/%s", parts[0], parts[1], parts[2])
-	tok := os.Getenv("GITHUB_TOKEN")
-	if tok == "" {
-		tok = os.Getenv("GH_TOKEN")
-	}
-	var body []byte
-	if tok != "" {
-		api := os.Getenv("GITHUB_API_URL")
-		if api == "" {
-			api = "https://api.github.com"
-		}
-		req, _ := http.NewRequestWithContext(ctx, "GET", api+"/"+path, nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("Accept", "application/vnd.github+json")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		body, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		if resp.StatusCode != 200 {
-			return "", fmt.Errorf("reading %s: HTTP %d", ref, resp.StatusCode)
-		}
-	} else {
-		out, err := exec.CommandContext(ctx, "gh", "api", path).Output()
-		if err != nil {
-			return "", fmt.Errorf("reading %s needs GITHUB_TOKEN or the gh command line: %w", ref, err)
-		}
-		body = out
-	}
-	var v struct{ Value string }
-	if err := json.Unmarshal(body, &v); err != nil || v.Value == "" {
-		return "", fmt.Errorf("variable %s has no value", ref)
-	}
-	return v.Value, nil
 }
 
 // GitHubToken asks the Actions runtime for an OIDC token with the given audience.
@@ -207,11 +160,7 @@ func (c *Client) session(ctx context.Context) (*yamux.Session, error) {
 		}
 		static, hello.Auth, hello.Token = k, "github", tok
 	}
-	raw0, err := ResolveURL(ctx, c.opts.URL)
-	if err != nil {
-		return nil, err
-	}
-	target, err := NormalizeURL(raw0)
+	target, err := NormalizeURL(c.opts.URL)
 	if err != nil {
 		return nil, err
 	}

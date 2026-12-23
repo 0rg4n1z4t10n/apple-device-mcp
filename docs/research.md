@@ -85,3 +85,19 @@ Preference order: native with nothing on the device, then an app on the device, 
 | iPad as display | Sidecar via private `SidecarCore` (`SidecarDisplayManager`), as SidecarLauncher does; works on macOS 26 and 27 | iPad must be unlocked; recover by killing SidecarRelay through CoreDevice |
 
 Not possible: iPad as a Mac webcam, AirPlay to an iPad, AirDrop to a chosen device without a person.
+
+## Update: remote Macs and other Apple devices (23 December 2026)
+
+**Remote Mac, nothing installed:** speak Apple's RFB 3.889 to the remote Mac's own Screen Sharing server (`screensharingd`, TCP 5900) with the Mac account (security type 33 RSA/SRP, fallback 30). Apple's extensions give its own codec, clipboard, display selection and curtain mode. High Performance mode (HEVC 4:4:4 over SRTP, UDP 5900 to 5902) is documented by open-source reimplementations (AGPL, reference only). The remote Mac needs Screen Sharing or Remote Management with control turned on once in System Settings, and must have the fixes for CVE-2026-65400 (26.6.1) and CVE-2026-112473 (27.2). Suggested base: the [RoyalVNCKit fork](https://github.com/v-fil/royalvnc) (Swift, MIT). Device Hub doesn't target Macs.
+
+| Device | Route |
+| --- | --- |
+| Apple Watch, watchOS 27 | Device Hub CoreDevice path: live screen, touch, Digital Crown, side and Action buttons; network pairing without the iPhone |
+| Apple Watch, older | Through the iPhone's Apple Watch Mirroring, captured and tapped on the iPhone |
+| Vision Pro | `devicectl` management; picture through AirPlay Mirror My View or QuickTime over the Developer Strap; no native input |
+| HomePod and HomePod mini | pyatv: now playing, playback, volume, audio streaming |
+| HomeView | AirPlay receiver; likely the Apple TV path (tvOS 27.2 fork), needs a pyatv probe |
+| CarPlay | Device Hub's CarPlay Simulator for a USB iPhone only |
+| AirPods, AirTag | Private Bluetooth calls for AirPods modes; FindMy.py for locations after an Apple account sign-in |
+
+Not yet checked: what the macOS 27 and visionOS 27 developer disk images contain (an earlier runner dump stopped before them).

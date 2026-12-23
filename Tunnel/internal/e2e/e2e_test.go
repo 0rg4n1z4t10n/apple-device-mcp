@@ -193,6 +193,7 @@ func setup(t *testing.T) *env {
 	cfg := host.DefaultConfig()
 	cfg.Name = "Test Mac"
 	cfg.MCPCommand = []string{"cat"}
+	cfg.MCPDeviceFilter = false
 	cfg.UsbmuxdSocket = sock
 	cfg.Devicectl = []string{devicectl}
 	cfg.Devices = []host.StaticDevice{{Name: "Living Room", Addresses: []string{"127.0.0.1"}}}
@@ -488,5 +489,25 @@ func TestThroughTLSFrontDoor(t *testing.T) {
 	raw, err := c.Devices(context.Background())
 	if err != nil || !strings.Contains(string(raw), "Test iPhone") {
 		t.Fatalf("through front door: %s %v", raw, err)
+	}
+}
+
+// TestRestrictedMCP: with the MCP server's device filter on, a client limited to some devices
+// gets an MCP server started with exactly that list.
+func TestRestrictedMCP(t *testing.T) {
+	e := setup(t)
+	p := host.DefaultPaths()
+	cfg, _ := host.LoadConfig(p.Config())
+	cfg.MCPDeviceFilter = true
+	cfg.MCPCommand = []string{"sh", "-c", `echo "$APPLE_DEVICE_MCP_ALLOWED_DEVICES|$APPLE_DEVICE_MCP_DEVICE"`}
+	_ = host.SaveConfig(p.Config(), cfg)
+	c := e.client(e.usbKey)
+	defer c.Close()
+	var out strings.Builder
+	if err := c.Stdio(context.Background(), strings.NewReader(""), &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out.String()) != "UDID-1|UDID-1" {
+		t.Fatalf("mcp env = %q", out.String())
 	}
 }

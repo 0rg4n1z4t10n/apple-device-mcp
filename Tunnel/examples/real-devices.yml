@@ -1,0 +1,28 @@
+# Example: test against the real devices on Pedro's Mac from GitHub's free Linux runners.
+# Copy to .github/workflows/ once the host is running. TUNNEL_URL and TUNNEL_HOST_KEY are
+# repository *variables* (both are public values); no secret is needed.
+name: Real devices
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ["Servers/**", "Tunnel/**"]
+concurrency:
+  group: real-devices   # one job at a time on the physical devices
+  cancel-in-progress: false
+permissions:
+  contents: read
+  id-token: write       # lets the job prove it is this repository's job to the Mac
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: tunnel
+        uses: ./Tunnel
+        with:
+          url: ${{ vars.TUNNEL_URL }}
+          host-key: ${{ vars.TUNNEL_HOST_KEY }}
+      - name: Drive the devices through the Mac's MCP server
+        run: python3 Tunnel/scripts/real_device_smoke.py

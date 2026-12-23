@@ -212,10 +212,10 @@ func (s *Server) serveMCP(st *yamux.Stream, g grant, c Config) {
 		// Every MCP tool takes a device argument, so a client limited to some devices may only
 		// use an MCP server that enforces the same list.
 		if !c.MCPDeviceFilter {
-			fail(st, "%s may only use some devices, and this host's MCP server can't be limited to them; give it devices [\"*\"] or turn on mcp_device_filter once the server supports APPLE_DEVICE_MCP_ALLOWED_DEVICES", g.client.Name)
+			fail(st, "%s may only use some devices, and this host's MCP server can't be limited to them; give it devices [\"*\"] or turn on mcp_device_filter (apple-device-mcp 0.0.11 or later)", g.client.Name)
 			return
 		}
-		cmd.Env = append(cmd.Environ(), "APPLE_DEVICE_MCP_ALLOWED_DEVICES="+strings.Join(g.client.Devices, "\n"))
+		cmd.Env = append(cmd.Environ(), "APPLE_DEVICE_MCP_ALLOWED_DEVICES="+strings.Join(g.client.Devices, ","))
 		if len(g.client.Devices) == 1 {
 			cmd.Env = append(cmd.Env, "APPLE_DEVICE_MCP_DEVICE="+g.client.Devices[0])
 		}

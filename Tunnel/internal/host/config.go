@@ -59,9 +59,10 @@ type Config struct {
 	UsbmuxdSocket string            `json:"usbmuxd_socket"`
 	Devicectl     []string          `json:"devicectl"`
 	Devices       []StaticDevice    `json:"devices,omitempty"`
-	// MCPDeviceFilter says the MCP server enforces APPLE_DEVICE_MCP_ALLOWED_DEVICES (one name,
-	// identifier or UDID per line), so clients limited to some devices may use the mcp service.
-	MCPDeviceFilter bool     `json:"mcp_device_filter,omitempty"`
+	// MCPDeviceFilter says the MCP server enforces APPLE_DEVICE_MCP_ALLOWED_DEVICES (comma-separated
+	// names, identifiers or UDIDs; apple-device-mcp 0.0.11 and later), so clients limited to some
+	// devices may use the mcp service. On by default.
+	MCPDeviceFilter bool     `json:"mcp_device_filter"`
 	Clients         []Client `json:"clients"`
 	// GitHubJWKS overrides the GitHub OIDC key URL and issuer (tests only).
 	GitHubIssuer string `json:"github_issuer,omitempty"`
@@ -80,12 +81,13 @@ func (p Paths) Key() string    { return filepath.Join(p.Dir, "host.key") }
 func DefaultConfig() Config {
 	name, _ := os.Hostname()
 	return Config{
-		Name:          name,
-		Listen:        "127.0.0.1:7461",
-		MCPCommand:    []string{"/usr/local/bin/apple-device-mcp"},
-		UsbmuxdSocket: "/var/run/usbmuxd",
-		Devicectl:     []string{"/usr/bin/xcrun", "devicectl"},
-		Clients:       []Client{},
+		Name:            name,
+		Listen:          "127.0.0.1:7461",
+		MCPCommand:      []string{"/usr/local/bin/apple-device-mcp"},
+		UsbmuxdSocket:   "/var/run/usbmuxd",
+		Devicectl:       []string{"/usr/bin/xcrun", "devicectl"},
+		MCPDeviceFilter: true,
+		Clients:         []Client{},
 	}
 }
 

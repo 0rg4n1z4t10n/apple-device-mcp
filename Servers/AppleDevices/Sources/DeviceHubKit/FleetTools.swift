@@ -19,6 +19,7 @@ public final class FleetTools: ToolProvider {
     public let appleTV: ChildMCP?
     private let lock = NSLock()
     private var perDevice: [String: IPhoneTools] = [:]
+    let macs = RemoteMacs()
     /// Makes the per-device touch tool set (tests can swap it). It shares this server's devicectl.
     public var makeTouchTools: (ServerConfig) -> IPhoneTools
 
@@ -183,6 +184,20 @@ public final class FleetTools: ToolProvider {
                                             "delay": n("Seconds between presses. Default 0.3."),
                                             "route": ["type": "string", "enum": ["auto", "remote", "devicehub"], "description": "auto (default): the Remote protocol, else Device Hub. remote or devicehub: only that one."],
                                             "screenshot_after": b("Return a screenshot afterwards. Default false.")], required: ["buttons"])),
+        ToolDefinition(name: "remote_mac", title: "Remote Mac",
+                       description: "Sees and controls another Mac through its own Screen Sharing (turn on Screen Sharing or Remote Management in its System Settings > General > Sharing), signed in with that Mac's account, which `apple-device-mcp mac-login HOST` keeps in this Mac's Keychain. action: status (sign-in methods offered, whether a sign-in is saved), screenshot, click, double_click, right_click, drag, scroll, type, key (with modifiers command, shift, option, control), clipboard (set its text), disconnect. x/y are pixels in the latest screenshot.",
+                       inputSchema: IPhoneTools.schema([
+                           "host": s("The Mac's name or address, with :port if not 5900."),
+                           "action": ["type": "string", "enum": ["status", "screenshot", "click", "double_click", "right_click", "drag", "scroll", "type", "key", "clipboard", "disconnect"], "description": "What to do. Default screenshot."],
+                           "x": n("Pixels in the latest screenshot."), "y": n("Pixels in the latest screenshot."),
+                           "to_x": n("For drag: where to let go."), "to_y": n("For drag: where to let go."),
+                           "direction": ["type": "string", "enum": ["up", "down", "left", "right"], "description": "For scroll. Default down."],
+                           "amount": ["type": "integer", "description": "For scroll: wheel steps. Default 5."],
+                           "text": s("For type and clipboard."),
+                           "key": s("For key: a character or return, tab, escape, delete, forward_delete, arrows (up, down, left, right), home, end, page_up, page_down, f1-f12."),
+                           "modifiers": ["type": "array", "items": ["type": "string"], "description": "For key: command, shift, option, control, fn."],
+                           "max_dimension": n("For screenshot: longest side in pixels. Default 1600."),
+                       ], required: ["host"])),
         ToolDefinition(name: "crown", title: "Digital Crown",
                        description: "Apple Watch (watchOS 27, through Device Hub): press the Digital Crown, double-press it, or turn it. Turning scrolls the screen by the amount given, as a swipe, since Device Hub's own crown events aren't confirmed yet. The side button is press_button side.",
                        inputSchema: schema(["action": ["type": "string", "enum": ["press", "double_press", "turn"], "description": "press (default), double_press, or turn."],
@@ -295,6 +310,7 @@ public final class FleetTools: ToolProvider {
                 return .text(out.jsonString(pretty: true))
             case "remote": return try await remote(args)
             case "crown": return try await crown(args, arguments)
+            case "remote_mac": return try macs.call(args)
             case "hid_button":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
                 guard let page = try args.int("usage_page"), let code = try args.int("usage_code"), page >= 0, code >= 0 else {
@@ -385,6 +401,8 @@ public final class FleetTools: ToolProvider {
         case "sidecar":
             let action = arguments["action"]?.stringValue ?? "list"
             return ["list", "status"].contains(action) ? nil : check("ipad")
+        case "remote_mac":
+            return check("host")
         case "devicectl":
             let argv = (arguments["args"]?.arrayValue ?? []).compactMap(\.stringValue)
             if let i = argv.firstIndex(where: { $0 == "--device" || $0 == "-d" }), i + 1 < argv.count {

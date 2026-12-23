@@ -74,7 +74,7 @@ final class DeviceHubTests: XCTestCase {
         let names = tools.map(\.name)
         XCTAssertEqual(Set(names).count, names.count, "tool names are unique")
         for n in ["list_devices", "device_details", "devicectl", "devicectl_help", "coredevice_action", "coredevice_feature",
-                  "remote", "hid_button", "quicktime_capture", "developer_disk_image", "carplay", "record_screen", "pair_device", "sidecar", "camera", "crown",
+                  "remote", "hid_button", "quicktime_capture", "developer_disk_image", "carplay", "record_screen", "pair_device", "sidecar", "camera", "crown", "remote_mac",
                   "screenshot", "tap", "swipe", "type_text", "press_button", "open_app", "open_url", "clipboard",
                   "ui_tree", "read_screen", "phone_setup", "self_check", "control_status"] {
             XCTAssertTrue(names.contains(n), "missing \(n)")
@@ -377,5 +377,34 @@ final class DeviceHubTests: XCTestCase {
               See 'devicectl help <subcommand>' for detailed help.
             """
         XCTAssertEqual(FleetTools.parseSubcommands(help), ["apps", "details", "lockState"])
+    }
+
+    private func hex(_ s: String) -> [UInt8] {
+        var out: [UInt8] = []
+        var it = s.makeIterator()
+        while let a = it.next(), let b = it.next() { out.append(UInt8(String([a, b]), radix: 16)!) }
+        return out
+    }
+
+    func testScreenSharingKeyExchange() {
+        let prime = BigUInt(bytes: hex("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381FFFFFFFFFFFFFFFF"))
+        let e = BigUInt(bytes: hex("a139263059f28c105d1fb17c2390c192cfd3ac94af0f21ddb66cad4a268d116ece1738f7d93d9c172411e20b8f6b0d549b6f03675a1600a35a099950d836f675cc81e74ef5e8e25d940ed904759531985d5d9dc9f81818e811892f902bd23f0824128b2f330c5c7fd0a6a3a4506513270e269e0d37f2a74de452e6b438"))
+        XCTAssertEqual(BigUInt(2).power(e, modulus: prime).bytes(length: 128),
+                       hex("d13ad6df94761ba30a08e04b72c0a0d81c2259cf3ee64acae290c023bc2d5f981d9fab7ebcab03f986c84dacdb98a226cc64b35f0d0dbaf4b3ee41ab0e9c4fdc8366dd14836db7b67959508c765300ac463e5a8e96f90578717b472f92d7107ff7f494acbcad2099492edb7630306ad9f79ab492adc8a854f3c738ed7f2f64d9"))
+        XCTAssertEqual(try RFBClient.aes128ECB(hex("00112233445566778899aabbccddeeff"), key: hex("000102030405060708090a0b0c0d0e0f")),
+                       hex("69c4e0d86a7b0430d8cdb78070b4c55a"))
+    }
+
+    func testScreenSharingKeysAndHosts() {
+        XCTAssertEqual(Keysym.parse("return"), 0xFF0D)
+        XCTAssertEqual(Keysym.parse("Command"), 0xFFEB)
+        XCTAssertEqual(Keysym.parse("a"), 0x61)
+        XCTAssertEqual(Keysym.forCharacter("é"), [0xE9])
+        XCTAssertEqual(Keysym.forCharacter("€"), [0x0100_20AC])
+        XCTAssertNil(Keysym.parse("nonsense"))
+        XCTAssertTrue(RemoteMacs.split("studio.local") == ("studio.local", 5900))
+        XCTAssertTrue(RemoteMacs.split("10.0.0.2:5901") == ("10.0.0.2", 5901))
+        XCTAssertTrue(RemoteMacs.split("[fe80::1]:5902") == ("fe80::1", 5902))
+        XCTAssertTrue(RemoteMacs.split("fe80::1") == ("fe80::1", 5900))
     }
 }

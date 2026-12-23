@@ -12,6 +12,8 @@ and iPad, QuickTime-style capture for any screen macOS offers, and the Apple TV'
 Usage:
   apple-device-mcp                 Run the MCP server on stdio (what Claude Code starts).
   apple-device-mcp doctor          List devices and the routes each offers.
+  apple-device-mcp mac-login HOST [USER] [--password-stdin]
+                                   Save a remote Mac's account in the Keychain for remote_mac.
   apple-device-mcp self-check      Try every route to an iPhone or iPad (use --device to pick one).
   apple-device-mcp --version
   apple-device-mcp --help
@@ -69,6 +71,39 @@ while !argv.isEmpty {
         command = "doctor"
     case "probe-coredevice":
         command = "probe"
+    case "mac-login":
+        // Asks for a remote Mac's account in Terminal and keeps it in this Mac's Keychain, so the
+        // password never passes through the MCP client.
+        guard let host = argv.first else {
+            printErr("Usage: apple-device-mcp mac-login HOST [USER]")
+            exit(64)
+        }
+        let fromStdin = argv.contains("--password-stdin")
+        let rest = argv.dropFirst().filter { $0 != "--password-stdin" }
+        let user: String
+        if let u = rest.first {
+            user = u
+        } else {
+            print("User name on \(host): ", terminator: "")
+            user = readLine() ?? ""
+        }
+        let typed = fromStdin ? readLine(strippingNewline: true) : getpass("Password for \(user) on \(host): ").map { String(cString: $0) }
+        guard let pass = typed, !user.isEmpty, !pass.isEmpty else {
+            printErr("No user name or password given.")
+            exit(64)
+        }
+        do {
+            let (h, port) = RemoteMacs.split(host)
+            let c = RFBClient(host: h, port: port)
+            try c.connect(.init(user: user, password: pass))
+            c.close()
+            try RemoteMacs.saveCredentials(host: h, user: user, password: pass)
+            print("Signed in to \(c.name.isEmpty ? host : c.name) (\(c.width)x\(c.height)) and saved the sign-in in the Keychain.")
+            exit(0)
+        } catch {
+            printErr(String(describing: error))
+            exit(1)
+        }
     case "avc-offer":
         // Internal: the server runs this in a child process to make a picture-stream offer.
         do {

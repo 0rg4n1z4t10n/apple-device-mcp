@@ -857,19 +857,29 @@ public final class FleetTools: ToolProvider {
         lock.lock()
         if let cached = helpSubs[key] { lock.unlock(); return cached }
         lock.unlock()
-        var subs: [String] = []
-        if let r = try? devicectl.runAny(path + ["--help"], timeout: 30, json: false) {
-            var inSubs = false
-            for line in (r.stdout + "\n" + r.stderr).components(separatedBy: "\n") {
-                if line.uppercased().hasPrefix("SUBCOMMANDS") { inSubs = true; continue }
-                guard inSubs else { continue }
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if t.isEmpty { if !subs.isEmpty { break } else { continue } }
-                if line.hasPrefix("  "), let word = t.split(separator: " ").first, !word.hasPrefix("-") { subs.append(String(word)) }
-                else if !line.hasPrefix(" ") { break }
-            }
-        }
+        let subs = (try? devicectl.runAny(path + ["--help"], timeout: 30, json: false)).map { Self.parseSubcommands($0.stdout + "\n" + $0.stderr) } ?? []
         lock.lock(); helpSubs[key] = subs; lock.unlock()
+        return subs
+    }
+
+    /// The SUBCOMMANDS section of devicectl's help: one name per line at the section's own
+    /// indentation; deeper lines continue a description.
+    static func parseSubcommands(_ help: String) -> [String] {
+        var subs: [String] = []
+        var inSubs = false
+        var indent: Int?
+        for line in help.components(separatedBy: "\n") {
+            if line.uppercased().hasPrefix("SUBCOMMANDS") { inSubs = true; continue }
+            guard inSubs else { continue }
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { if !subs.isEmpty { break } else { continue } }
+            guard line.hasPrefix(" ") else { break }
+            let lead = line.prefix { $0 == " " }.count
+            if indent == nil { indent = lead }
+            guard lead == indent, let word = t.split(separator: " ").first,
+                  word.first?.isLetter == true, word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { continue }
+            subs.append(String(word))
+        }
         return subs
     }
 
@@ -1199,6 +1209,33 @@ public final class FleetTools: ToolProvider {
     }
 
     static let outputLimit = 40_000
+
+    /// JSON that fits in limit characters: long lists are cut to their first items, with a note
+    /// saying how many there were.
+    static func shortened(_ j: JSONValue, limit: Int) -> (JSONValue, String?) {
+        if j.jsonString().count <= limit { return (j, nil) }
+        var cuts: [String] = []
+        func cut(_ v: JSONValue, _ keep: Int, _ path: String) -> JSONValue {
+            switch v {
+            case .array(let a):
+                if a.count > keep { cuts.append("\(path.isEmpty ? "the list" : path): first \(keep) of \(a.count)") }
+                return .array(a.prefix(keep).map { cut($0, keep, path) })
+            case .object(let o):
+                var out: [String: JSONValue] = [:]
+                for (k, x) in o { out[k] = cut(x, keep, path.isEmpty ? k : path + "." + k) }
+                return .object(out)
+            default: return v
+            }
+        }
+        for keep in [200, 100, 50, 25, 10, 5, 2, 1] {
+            cuts = []
+            let v = cut(j, keep, "")
+            if v.jsonString().count <= limit {
+                return (v, "Cut to fit: \(Set(cuts).sorted().joined(separator: "; ")). Narrow the command (a filter or --include flags) for the rest.")
+            }
+        }
+        return (.string(capped(j.jsonString(), limit: limit, hint: "")), "Too large even with lists cut; narrow the command.")
+    }
     static func capped(_ text: String, limit: Int = outputLimit, hint: String) -> String {
         guard text.count > limit else { return text }
         return String(text.prefix(limit)) + "\n… cut at \(limit) of \(text.count) characters. \(hint)"
@@ -1232,16 +1269,13 @@ public final class FleetTools: ToolProvider {
         var o: [String: JSONValue] = ["command": .string((["devicectl"] + argv).joined(separator: " ")), "exitStatus": .int(Int(r.status))]
         if let deviceName { o["device"] = .string(deviceName) }
         if let j = r.json {
-            let t = j.jsonString()
-            if t.count > Self.outputLimit {
-                o["json_cut"] = .string(Self.capped(t, hint: "The full JSON is \(t.count) characters; narrow the command (a filter or --include flags)."))
-            } else {
-                o["json"] = j
-            }
+            let (kept, note) = Self.shortened(j, limit: Self.outputLimit)
+            o["json"] = kept
+            if let note { o["json_note"] = .string(note) }
         }
         let so = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         let se = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !so.isEmpty { o["stdout"] = .string(String(so.suffix(20000))) }
+        if !so.isEmpty, r.json == nil { o["stdout"] = .string(Self.capped(so, limit: 20000, hint: "Narrow the command.")) }
         if !se.isEmpty { o["stderr"] = .string(String(se.suffix(8000))) }
         return ToolResult(content: [.text(JSONValue.object(o).jsonString(pretty: true))], isError: r.status != 0)
     }

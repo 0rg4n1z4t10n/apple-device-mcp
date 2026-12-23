@@ -14,6 +14,7 @@
 
 import AVFoundation
 import Foundation
+import ImageIO
 
 var args = Array(CommandLine.arguments.dropFirst())
 let command = args.isEmpty ? "list" : args.removeFirst()
@@ -131,6 +132,22 @@ func session(with inputs: [AVCaptureDevice]) -> AVCaptureSession {
 
 func settle(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
+func isMostlyDark(_ jpeg: Data) -> Bool {
+    guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
+          let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                  kCGImageSourceThumbnailMaxPixelSize: 64] as CFDictionary) else { return false }
+    let w = img.width, h = img.height
+    var px = [UInt8](repeating: 0, count: w * h)
+    let ok = px.withUnsafeMutableBytes { raw -> Bool in
+        guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return true
+    }
+    guard ok, !px.isEmpty else { return false }
+    return Double(px.filter { $0 < 16 }.count) / Double(px.count) > 0.97
+}
+
 switch command {
 case "list":
     let cams = videoDevices().map { describe($0, kind: $0.deviceType == .deskViewCamera ? "desk_view" : "camera") }
@@ -155,17 +172,28 @@ case "photo":
     }
     s.commitConfiguration()
     s.startRunning()
-    settle(1.5) // exposure and focus
-    let taker = PhotoTaker()
-    let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-    if #available(macOS 13.0, *) { settings.maxPhotoDimensions = out.maxPhotoDimensions }
-    out.capturePhoto(with: settings, delegate: taker)
-    guard wait(taker.done, seconds: 30) else { s.stopRunning(); fail("\(cam.localizedName) took no photo within 30 s. Keep the iPhone locked and still.") }
+    settle(3) // the iPhone's camera adjusts exposure and focus after it starts
+    var photo: Data?
+    var dark = false
+    for attempt in 0..<3 {
+        if attempt > 0 { settle(2) }
+        let taker = PhotoTaker()
+        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+        if #available(macOS 13.0, *) { settings.maxPhotoDimensions = out.maxPhotoDimensions }
+        out.capturePhoto(with: settings, delegate: taker)
+        guard wait(taker.done, seconds: 30) else { s.stopRunning(); fail("\(cam.localizedName) took no photo within 30 s. Keep the iPhone locked and still.") }
+        if let e = taker.error { s.stopRunning(); fail("The photo failed: \(e.localizedDescription)") }
+        guard let d = taker.data else { s.stopRunning(); fail("The photo came back empty.") }
+        photo = d
+        dark = isMostlyDark(d)
+        if !dark { break }
+    }
     s.stopRunning()
-    if let e = taker.error { fail("The photo failed: \(e.localizedDescription)") }
-    guard let data = taker.data else { fail("The photo came back empty.") }
+    guard let data = photo else { fail("The photo came back empty.") }
     do { try data.write(to: URL(fileURLWithPath: file)) } catch { fail("Couldn't save \(file): \(error.localizedDescription)") }
-    finish(["ok": true, "file": file, "device": cam.localizedName, "bytes": data.count])
+    var reply: [String: Any] = ["ok": true, "file": file, "device": cam.localizedName, "bytes": data.count]
+    if dark { reply["warning"] = "The photo is almost all black after three tries: the iPhone's camera may be face down, covered, or in a dark place." }
+    finish(reply)
 
 case "video":
     guard let file = opt("--file"), let seconds = opt("--seconds").flatMap(Double.init), seconds > 0 else { fail("--file and --seconds are required") }

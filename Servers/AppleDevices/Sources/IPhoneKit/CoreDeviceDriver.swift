@@ -262,8 +262,14 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
         try await gesture(from: a, to: b, duration: duration, hold: hold, edge: 0)
     }
 
+    /// On iOS 27 a Device Hub drag moved lists about 1.5 times its length (400 px asked, about
+    /// 607 moved on an iPhone 14 Pro), so the drag is shortened by that much.
+    static let scrollTravel = 0.66
+
     public func scrollDrag(from a: Point, to b: Point) async throws {
-        try await gesture(from: a, to: b, duration: 0.6, hold: 0.05, edge: 0, endHold: 0.25)
+        let t = Self.scrollTravel
+        let end = Point(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+        try await gesture(from: a, to: end, duration: 0.6, hold: 0.05, edge: 0, endHold: 0.25)
     }
 
     func gesture(from a: Point, to b: Point, duration: Double, hold: Double, edge: UInt64, endHold: Double = 0) async throws {

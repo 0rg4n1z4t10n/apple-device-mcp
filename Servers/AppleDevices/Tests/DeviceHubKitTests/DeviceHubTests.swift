@@ -351,4 +351,31 @@ final class DeviceHubTests: XCTestCase {
         if case .locked = D.judgeLock(reported: nil, before: home, after: dark) {} else { XCTFail("dark") }
         if case .unsure = D.judgeLock(reported: false, before: home, after: lockScreen) {} else { XCTFail("changed but unlocked") }
     }
+
+    func testLongListsAreCutNotDoubled() {
+        let apps: [JSONValue] = (0..<3000).map { .object(["bundleIdentifier": .string("com.example.app\($0)"), "name": .string("App \($0)")]) }
+        let j: JSONValue = ["result": ["apps": .array(apps)]]
+        let (kept, note) = FleetTools.shortened(j, limit: 40_000)
+        XCTAssertLessThanOrEqual(kept.jsonString().count, 40_000)
+        XCTAssertGreaterThan(kept["result"]?["apps"]?.arrayValue?.count ?? 0, 0)
+        XCTAssertTrue(note?.contains("result.apps: first") == true, note ?? "")
+        XCTAssertTrue(note?.contains("of 3000") == true, note ?? "")
+        let small: JSONValue = ["a": 1]
+        XCTAssertNil(FleetTools.shortened(small, limit: 100).1)
+    }
+
+    func testHelpSubcommandsSkipDescriptionLines() {
+        let help = """
+            OVERVIEW: Get information about a device.
+
+            SUBCOMMANDS:
+              apps                    Lists apps installed
+                                      on the device.
+              details                 Details about the device.
+              lockState               Whether the device is locked.
+
+              See 'devicectl help <subcommand>' for detailed help.
+            """
+        XCTAssertEqual(FleetTools.parseSubcommands(help), ["apps", "details", "lockState"])
+    }
 }

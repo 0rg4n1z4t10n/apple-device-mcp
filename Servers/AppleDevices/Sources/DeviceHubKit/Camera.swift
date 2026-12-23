@@ -15,8 +15,22 @@ public enum ContinuityCamera {
         return "/usr/local/lib/apple-device-mcp/AppleDeviceCamera.app"
     }
 
-    /// Runs the app with a command and returns the JSON it writes.
+    /// Runs the app with a command and returns the JSON it writes. An app that ends without an
+    /// answer (as when macOS has just asked for camera access) is started once more.
     public static func run(_ command: [String], timeout: TimeInterval) throws -> JSONValue {
+        do {
+            return try runOnce(command, timeout: timeout)
+        } catch let e as ToolError where e.message.hasPrefix("The Continuity Camera app gave no answer") {
+            Thread.sleep(forTimeInterval: 1)
+            do {
+                return try runOnce(command, timeout: timeout)
+            } catch let again as ToolError where again.message.hasPrefix("The Continuity Camera app gave no answer") {
+                throw ToolError(again.message + " If macOS asked to allow the camera or microphone for AppleDeviceCamera, allow it in System Settings > Privacy & Security, then try again.")
+            }
+        }
+    }
+
+    static func runOnce(_ command: [String], timeout: TimeInterval) throws -> JSONValue {
         let path = app()
         guard FileManager.default.fileExists(atPath: path) else {
             throw ToolError("The Continuity Camera app isn't installed at \(path). Reinstall the apple-device-mcp package.")

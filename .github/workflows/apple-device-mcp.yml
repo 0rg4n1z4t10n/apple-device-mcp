@@ -257,7 +257,7 @@ jobs:
   wda:
     if: ${{ inputs.mode != 'tests' && needs.wda-cache.outputs.missing != '[]' && needs.wda-cache.outputs.missing != '' }}
     needs: [wda-cache]
-    runs-on: xcode-27
+    runs-on: macos-latest  # needs no Xcode 27; a second pool of Mac machines
     timeout-minutes: 60
     strategy:
       fail-fast: false

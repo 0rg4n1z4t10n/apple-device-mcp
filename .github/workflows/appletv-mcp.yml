@@ -57,7 +57,8 @@ jobs:
     name: Apple TV server
     needs: [cached]
     if: ${{ needs.cached.outputs.hit != 'true' }}
-    runs-on: xcode-27
+    # Needs no Xcode 27: macos-latest is a second, often freer, pool of Mac machines.
+    runs-on: macos-latest
     timeout-minutes: 45
     defaults:
       run:

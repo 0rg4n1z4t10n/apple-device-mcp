@@ -39,20 +39,13 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       mode: build
 
-  # The simulator and Xcode 27 checks run for every release too, but don't hold it back: GitHub's
-  # Mac runners are often short, and these jobs only check, they make no release file.
-  simulator-tests:
-    name: Simulator tests
-    needs: [version]
-    uses: ./.github/workflows/apple-device-mcp.yml
-    with:
-      version: ${{ needs.version.outputs.version }}
-      mode: tests
+  # The simulator and Xcode 27 checks don't run here: they ran on the branch push that brought
+  # this code (apple-device-mcp.yml), and they make no release file.
 
   release:
     name: Publish release
     needs: [version, devices]
-    # Every build and test job must pass, simulators included, and the release always carries
+    # The build jobs (unit tests, package build and smoke tests included) must pass, and the release always carries
     # the server package and both WebDriverAgent runners. A rerun of a run whose release already
     # exists adds whatever files that release is missing.
     if: github.ref_name == github.event.repository.default_branch

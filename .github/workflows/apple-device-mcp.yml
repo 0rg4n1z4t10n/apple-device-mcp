@@ -35,7 +35,49 @@ on:
 permissions:
   contents: read
 
+# A newer push to a work branch replaces that branch's older test run. Releases (called from
+# release.yml on master) get a group of their own and are never cancelled.
+concurrency:
+  group: ${{ startsWith(github.ref, 'refs/heads/claude/') && github.event_name == 'push' && format('ci-{0}', github.ref) || format('run-{0}-{1}-{2}', github.run_id, github.run_attempt, inputs.mode) }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/claude/') && github.event_name == 'push' }}
+
 jobs:
+  # Which parts a push can affect, so only their jobs run. Releases and manual runs build all.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.c.outputs.server }}
+      appletv: ${{ steps.c.outputs.appletv }}
+      wda: ${{ steps.c.outputs.wda }}
+      tunnel: ${{ steps.c.outputs.tunnel }}
+      sims: ${{ steps.c.outputs.sims }}
+    steps:
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+          CALLED: ${{ inputs.version != '' }}
+        run: |
+          all() { for k in server appletv wda tunnel sims; do echo "$k=true" >> "$GITHUB_OUTPUT"; done; echo "Running every job ($1)."; exit 0; }
+          if [ "$CALLED" = true ] || [ "$EVENT" != push ]; then all "$EVENT run"; fi
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then all "new branch"; fi
+          files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename' 2>/dev/null)" || all "couldn't compare"
+          [ "$(printf '%s\n' "$files" | wc -l)" -ge 300 ] && all "too many files to tell"
+          echo "Changed:"; printf '  %s\n' $files
+          has() { printf '%s\n' "$files" | grep -Eq "$1" && echo true || echo false; }
+          wf=$(has '^\.github/workflows/(apple-device-mcp|appletv-mcp)\.yml$')
+          [ "$wf" = true ] && all "workflow changed"
+          appletv=$(has '^Servers/AppleTV/')
+          tunnel=$(has '^Tunnel/')
+          wda=$(has '^Servers/AppleDevices/scripts/(build|resign)-wda\.sh$')
+          code=$(has '^Servers/AppleDevices/(Sources|Tests|CameraHelper|Package\.(swift|resolved)|scripts/)')
+          # The package holds the server, the Apple TV helper and the tunnel: any of them rebuilds it.
+          server=false; { [ "$code" = true ] || [ "$appletv" = true ] || [ "$tunnel" = true ]; } && server=true
+          # Simulator checks exercise the server's own code and scripts.
+          sims=$code
+          printf 'server=%s\nappletv=%s\nwda=%s\ntunnel=%s\nsims=%s\n' "$server" "$appletv" "$wda" "$tunnel" "$sims" | tee -a "$GITHUB_OUTPUT"
+
   version:
     if: ${{ inputs.mode != 'tests' }}
     runs-on: ubuntu-latest
@@ -55,8 +97,8 @@ jobs:
 
   # The Apple TV helper: Remote protocol (pyatv), developer tunnel (pymobiledevice3), wireless capture.
   appletv:
-    if: ${{ inputs.mode != 'tests' }}
-    needs: [version]
+    if: ${{ inputs.mode != 'tests' && (needs.changes.outputs.server == 'true' || needs.changes.outputs.appletv == 'true') }}
+    needs: [version, changes]
     uses: ./.github/workflows/appletv-mcp.yml
     with:
       version: ${{ needs.version.outputs.version }}
@@ -64,8 +106,8 @@ jobs:
   # The device tunnel (Tunnel/, Go): tests on Linux, then the macOS slices for the PKG and the
   # Linux downloads for the release.
   tunnel:
-    if: ${{ inputs.mode != 'tests' }}
-    needs: [version]
+    if: ${{ inputs.mode != 'tests' && needs.changes.outputs.server == 'true' }}
+    needs: [version, changes]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -101,8 +143,8 @@ jobs:
           if-no-files-found: error
 
   build:
-    if: ${{ inputs.mode != 'tests' }}
-    needs: [version, appletv, tunnel]
+    if: ${{ inputs.mode != 'tests' && needs.changes.outputs.server == 'true' }}
+    needs: [version, changes, appletv, tunnel]
     runs-on: xcode-27
     timeout-minutes: 45
     defaults:
@@ -164,24 +206,69 @@ jobs:
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
 
+  # Finds earlier WebDriverAgent runner builds for the same WebDriverAgent release and build
+  # scripts, and hands them on, so only a missing platform is built on a Mac.
+  wda-cache:
+    if: ${{ inputs.mode != 'tests' && needs.changes.outputs.wda == 'true' }}
+    needs: [changes]
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      missing: ${{ steps.missing.outputs.missing }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "tag=$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+      - id: ios
+        uses: actions/cache/restore@v4
+        with:
+          path: wda-dist-iOS
+          key: wda-iOS-${{ steps.tag.outputs.tag }}-${{ hashFiles('Servers/AppleDevices/scripts/build-wda.sh', 'Servers/AppleDevices/scripts/resign-wda.sh') }}
+          enableCrossOsArchive: true
+      - id: tvos
+        uses: actions/cache/restore@v4
+        with:
+          path: wda-dist-tvOS
+          key: wda-tvOS-${{ steps.tag.outputs.tag }}-${{ hashFiles('Servers/AppleDevices/scripts/build-wda.sh', 'Servers/AppleDevices/scripts/resign-wda.sh') }}
+          enableCrossOsArchive: true
+      - if: steps.ios.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-device-mcp-part-wda-iOS
+          path: wda-dist-iOS/*
+          if-no-files-found: error
+      - if: steps.tvos.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-device-mcp-part-wda-tvOS
+          path: wda-dist-tvOS/*
+          if-no-files-found: error
+      - id: missing
+        run: |
+          m=()
+          [ "${{ steps.ios.outputs.cache-hit }}" = true ] || m+=('"iOS"')
+          [ "${{ steps.tvos.outputs.cache-hit }}" = true ] || m+=('"tvOS"')
+          echo "missing=[$(IFS=,; echo "${m[*]}")]" | tee -a "$GITHUB_OUTPUT"
+
   # Unsigned WebDriverAgent runners for real iPhones/iPads and Apple TVs (appium/WebDriverAgent, BSD-3-Clause).
   # Required: a release always carries both runners and the re-sign script.
   wda:
-    if: ${{ inputs.mode != 'tests' }}
+    if: ${{ inputs.mode != 'tests' && needs.wda-cache.outputs.missing != '[]' && needs.wda-cache.outputs.missing != '' }}
+    needs: [wda-cache]
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        platform: [iOS, tvOS]
+        platform: ${{ fromJSON(needs.wda-cache.outputs.missing) }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch WebDriverAgent source (latest release)
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Fetch WebDriverAgent source
         run: |
-          tag="$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)"
+          tag="${{ needs.wda-cache.outputs.tag }}"
           echo "WebDriverAgent $tag"
           git clone --depth 1 --branch "$tag" https://github.com/appium/WebDriverAgent.git "$RUNNER_TEMP/WebDriverAgent"
           echo "$tag" > "$RUNNER_TEMP/wda-version.txt"
@@ -206,6 +293,15 @@ jobs:
           codesign --verify --deep --strict "$app"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
 
+      - name: Keep this build for later runs
+        run: cp -R "$RUNNER_TEMP/wda-dist" "wda-dist-${{ matrix.platform }}"
+
+      - uses: actions/cache/save@v4
+        with:
+          path: wda-dist-${{ matrix.platform }}
+          key: wda-${{ matrix.platform }}-${{ needs.wda-cache.outputs.tag }}-${{ hashFiles('Servers/AppleDevices/scripts/build-wda.sh', 'Servers/AppleDevices/scripts/resign-wda.sh') }}
+          enableCrossOsArchive: true
+
       - uses: actions/upload-artifact@v4
         with:
           name: apple-device-mcp-part-wda-${{ matrix.platform }}
@@ -215,7 +311,8 @@ jobs:
   # Drives iPhone and iPad simulators end to end through the server (found through simctl) and
   # WebDriverAgent (XCTest) running in the simulator.
   e2e-simulator:
-    if: ${{ inputs.mode != 'build' }}
+    if: ${{ inputs.mode != 'build' && needs.changes.outputs.sims == 'true' }}
+    needs: [changes]
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
@@ -267,7 +364,8 @@ jobs:
   # Drives an Apple TV simulator: Siri Remote buttons and the element tree through WebDriverAgent's
   # tvOS runner, screenshots, apps and recordings through simctl.
   e2e-tvos-simulator:
-    if: ${{ inputs.mode != 'build' }}
+    if: ${{ inputs.mode != 'build' && needs.changes.outputs.sims == 'true' }}
+    needs: [changes]
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -316,7 +414,8 @@ jobs:
   # screenshots, OCR, apps, links, clipboard, recordings and clean refusals. (iPhone, iPad and
   # Apple TV simulators run the same simctl checks in their own end-to-end jobs.)
   fleet-simulators:
-    if: ${{ inputs.mode != 'build' }}
+    if: ${{ inputs.mode != 'build' && needs.changes.outputs.sims == 'true' }}
+    needs: [changes]
     runs-on: xcode-27
     timeout-minutes: 75
     strategy:
@@ -343,7 +442,8 @@ jobs:
   # Builds and tests on macOS 27 with Xcode 27, checks the CoreDevice plumbing as far as a machine
   # without devices allows, and records the devicectl options the generic tools rely on.
   coredevice-xcode27:
-    if: ${{ inputs.mode != 'build' }}
+    if: ${{ inputs.mode != 'build' && needs.changes.outputs.sims == 'true' }}
+    needs: [changes]
     runs-on: xcode-27
     timeout-minutes: 30
     defaults:
@@ -383,9 +483,10 @@ jobs:
             echo "::endgroup::"
           done
 
+  # Release runs only: one artifact with every release file.
   artifact:
-    if: ${{ inputs.mode != 'tests' }}
-    needs: [build, wda, tunnel]
+    if: ${{ always() && inputs.mode != 'tests' && inputs.version != '' && needs.build.result == 'success' && needs.tunnel.result == 'success' && needs.wda-cache.result == 'success' && (needs.wda.result == 'success' || needs.wda.result == 'skipped') }}
+    needs: [build, wda-cache, wda, tunnel]
     runs-on: ubuntu-latest
     steps:
       - name: Merge release files into one artifact

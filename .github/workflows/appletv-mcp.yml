@@ -26,8 +26,37 @@ permissions:
   contents: read
 
 jobs:
+  # An earlier build of the same helper source is reused: it was tested then, and rebuilding it
+  # takes a Mac. (It keeps the version it was built with; the package around it is rebuilt.)
+  cached:
+    name: Earlier Apple TV helper build
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      hit: ${{ steps.restore.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=appletv-${{ hashFiles('Servers/AppleTV/**', '.github/workflows/appletv-mcp.yml') }}" >> "$GITHUB_OUTPUT"
+      - id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: Servers/AppleTV/build/out
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+      - if: steps.restore.outputs.cache-hit == 'true'
+        run: ls -l Servers/AppleTV/build/out
+      - if: steps.restore.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: appletv-release
+          path: Servers/AppleTV/build/out/*
+          if-no-files-found: error
+
   build:
     name: Apple TV server
+    needs: [cached]
+    if: ${{ needs.cached.outputs.hit != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 45
     defaults:
@@ -97,6 +126,12 @@ jobs:
           appletv-mcp doctor
           APPLETV_MCP_EXE=/usr/local/bin/appletv-mcp python -m pytest -v tests/test_stdio.py
           pkgutil --pkg-info io.github.0rg4n1z4t10n.appletv-mcp
+
+      - uses: actions/cache/save@v4
+        with:
+          path: Servers/AppleTV/build/out
+          key: ${{ needs.cached.outputs.key }}
+          enableCrossOsArchive: true
 
       - uses: actions/upload-artifact@v4
         with:

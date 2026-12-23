@@ -1,11 +1,11 @@
-# Publishes a GitHub release when VERSION changes on main: builds and tests the Apple device MCP
+# Publishes a GitHub release when VERSION changes on master (the default branch): builds and tests the Apple device MCP
 # server (with the Apple TV helper inside its package) on GitHub's public macOS runners through
 # apple-device-mcp.yml, then attaches its files. Ordinary pushes are tested by that workflow.
 name: Build and release
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - VERSION
       - .github/workflows/release.yml
@@ -55,7 +55,7 @@ jobs:
     # Every build and test job must pass, simulators included, and the release always carries
     # the server package and both WebDriverAgent runners. A rerun of a run whose release already
     # exists adds whatever files that release is missing.
-    if: github.ref == 'refs/heads/main'
+    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -78,8 +78,8 @@ jobs:
 
       # GitHub refuses a workflow's own token any new tag (so any new release) on a commit whose
       # workflow files differ from the default branch's ("Resource not accessible by
-      # integration"). That happens when a workflow change lands on main while a release builds.
-      - name: Check the release commit's workflows still match main
+      # integration"). That happens when a workflow change lands on the default branch while a release builds.
+      - name: Check the release commit's workflows still match the default branch
         if: steps.version.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,7 +87,7 @@ jobs:
           changed="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${{ github.event.repository.default_branch }}" \
             --jq '[.files[]?.filename | select(startswith(".github/workflows/"))] | join(", ")')"
           if [ -n "$changed" ]; then
-            echo "::error::Workflow files changed on main after this commit (${changed}). GitHub won't let this run tag ${GITHUB_SHA}. Run the release workflow again from main (Actions > Build and release > Run workflow)."
+            echo "::error::Workflow files changed on the default branch after this commit (${changed}). GitHub won't let this run tag ${GITHUB_SHA}. Run the release workflow again from the default branch (Actions > Build and release > Run workflow)."
             exit 1
           fi
 

@@ -265,8 +265,6 @@ public final class FleetTools: ToolProvider {
                                                             input: arguments["input"] ?? [:], timeout: min(try args.double("timeout") ?? 60, 600))
                     return .text(out.jsonString(pretty: true))
                 } catch {
-                    // A feature id (from device_details) isn't always an action CoreDeviceService
-                    // runs itself; devicectl reaches the common ones.
                     if let hit = Self.devicectlForFeature(action) {
                         let cmd = hit.0
                         if let kind = hit.1 {
@@ -359,8 +357,6 @@ public final class FleetTools: ToolProvider {
         }
     }
 
-    /// The iPhone tool set names its tools iphone_*; here they have their short names, so
-    /// messages that mention a tool use the name this server offers.
     static let renamePairs: [(String, String)] = renamed.sorted { $0.key.count > $1.key.count }.map { ($0.key, $0.value) }
     static func renameTools(_ t: String) -> String {
         guard t.contains("iphone_") else { return t }
@@ -801,8 +797,6 @@ public final class FleetTools: ToolProvider {
     /// The subcommands of `devicectl device capture` in this Xcode, read from its help.
     func captureSubcommands() -> [String] { subcommands(["device", "capture"]) }
 
-    /// The subcommands `devicectl <path> --help` lists, read once per path: devicectl's commands
-    /// change between Xcode versions.
     func subcommands(_ path: [String]) -> [String] {
         let key = path.joined(separator: " ")
         lock.lock()
@@ -914,8 +908,6 @@ public final class FleetTools: ToolProvider {
             || text.contains("\"lcd\"") || text.contains("\"lcd ") || displayID(j)?.lowercased() == "lcd"
     }
 
-    /// The CarPlay display to use: one that says CarPlay, else any but the phone's own. With a
-    /// single display there is none, since that one is the phone's.
     static func carPlayDisplay(_ list: [JSONValue]) -> String? {
         guard list.count > 1 else { return nil }
         if let c = list.first(where: { $0.jsonString().lowercased().contains("carplay") }) { return displayID(c) }
@@ -1118,8 +1110,6 @@ public final class FleetTools: ToolProvider {
         return .text(Self.capped(JSONValue.object(o).jsonString(pretty: true), hint: kind == "apps" ? "Use list_apps with filter to find one app." : "Pass extra_args to narrow it, or use devicectl and filter the JSON."))
     }
 
-    /// devicectl commands for the CoreDevice features people ask for most, by the feature's
-    /// last word. The second value is the `device info` report that answers it, if any.
     static func devicectlForFeature(_ id: String) -> (String, String?)? {
         let last = (id.split(separator: ".").last.map(String.init) ?? id).lowercased()
         let table: [String: (String, String?)] = [
@@ -1137,7 +1127,6 @@ public final class FleetTools: ToolProvider {
         return table[last]
     }
 
-    /// Tool results stay readable: past `limit` characters the text is cut, with a note saying so.
     static let outputLimit = 40_000
     static func capped(_ text: String, limit: Int = outputLimit, hint: String) -> String {
         guard text.count > limit else { return text }

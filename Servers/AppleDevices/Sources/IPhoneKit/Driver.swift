@@ -23,8 +23,6 @@ public protocol PhoneDriver: AnyObject {
     func tap(at p: Point, count: Int) async throws
     func longPress(at p: Point, duration: Double) async throws
     func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws
-    /// A drag that scrolls content by its own length and stops there: it holds still at the end
-    /// before lifting, so the list doesn't keep coasting.
     func scrollDrag(from a: Point, to b: Point) async throws
     func typeText(_ text: String) async throws
     func press(_ key: NamedKey, modifiers: Modifiers) async throws

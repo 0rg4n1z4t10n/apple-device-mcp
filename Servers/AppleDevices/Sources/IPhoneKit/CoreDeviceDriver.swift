@@ -274,7 +274,6 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
             try digitizer(p, .move, edge: edge)
             try await pause(duration / Double(steps))
         }
-        // Holding still before lifting stops the scroll view's momentum.
         var held = 0.0
         while held < endHold {
             try await pause(0.05)
@@ -345,8 +344,6 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
         _ = try await lock(locked)
     }
 
-    /// Locks (or wakes) with short side-button presses, checking devicectl's lock state so it
-    /// never presses when the phone is already where it was asked to be. Returns what happened.
     public func lock(_ locked: Bool) async throws -> String {
         let d = try resolveDevice()
         let before = devicectl.isLocked(device: d)
@@ -363,7 +360,6 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
                 return "Locked \(d.name) (its screen is off)."
             }
             if after == false {
-                // Too short to register: one slightly longer press, still well short of Siri.
                 try await click(.sideLonger)
                 try await pause(1.5)
                 if devicectl.isLocked(device: d) == true { return "Locked \(d.name) (on the second press)." }

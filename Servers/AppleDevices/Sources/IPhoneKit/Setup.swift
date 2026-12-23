@@ -25,8 +25,6 @@ public struct PhoneSetup {
         public init() {}
     }
 
-    /// Services worth knowing about, by what they enable, with the words that name them in
-    /// devicectl's ddiServices answer or in the device's CoreDevice feature list.
     public static let knownServices: [(needles: [String], meaning: String)] = [
         (["remote.hid", "com.apple.coredevice.hid", "dtuhidd", "universalhidservice"], "Device Hub input (touch, buttons, keyboard)"),
         (["startmediastream", "mediastream", "displayservice", "remotedisplay"], "Device Hub live picture"),
@@ -36,8 +34,7 @@ public struct PhoneSetup {
         (["pasteboard"], "Clipboard"),
     ]
 
-    /// Which known services appear in devicectl's ddiServices answer or the device's features.
-    /// Xcode 27 lists the Device Hub services among the features, not in ddiServices.
+    // Xcode 27 lists the Device Hub services among the features, not in ddiServices.
     public static func services(in json: JSONValue, features: [String] = []) -> [String: Bool] {
         let text = (json.jsonString() + " " + features.joined(separator: " ")).lowercased()
         var out: [String: Bool] = [:]

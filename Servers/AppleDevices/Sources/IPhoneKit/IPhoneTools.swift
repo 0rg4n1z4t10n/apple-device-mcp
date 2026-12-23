@@ -310,8 +310,6 @@ public final class IPhoneTools: ToolProvider {
         let wantShot = ((try? args.bool("screenshot_after")) ?? nil) ?? defaultAfter
         if !result.isError, Self.actionTools.contains(name), wantShot {
             do {
-                // An app that is opening shows black, then its launch screen: wait (a few seconds
-                // at most) until the screen stops changing and isn't black.
                 let launching = ["iphone_open_app", "iphone_open_url", "iphone_spotlight"].contains(name)
                 try await settle(limit: launching ? 6 : 2)
                 let shot = try await screenshot(Args([:]))
@@ -410,7 +408,6 @@ public final class IPhoneTools: ToolProvider {
         }
     }
 
-    /// Waits until two screenshots in a row match and the screen isn't black, or `limit` seconds.
     func settle(limit: Double) async throws {
         try await Task.sleep(nanoseconds: 500_000_000)
         let deadline = Date().addingTimeInterval(limit)
@@ -546,9 +543,6 @@ public final class IPhoneTools: ToolProvider {
         let amount = try args.double("amount") ?? (horizontal ? s.width : s.height) * 0.5
         let center = Point(x: try args.double("x") ?? s.width / 2, y: try args.double("y") ?? s.height / 2)
         let limit = horizontal ? s.width : s.height
-        // A long scroll is several short drags, each stopped before lifting, so the content
-        // moves by about the amount asked instead of being flung (a flick past the top of a
-        // sheet closes it). Drags stay in the middle of the screen, away from the edges.
         let total = min(max(amount, 10), limit * 5)
         let chunk = limit * 0.4
         let count = max(1, Int((total / chunk).rounded(.up)))

@@ -362,8 +362,6 @@ public final class Devicectl {
         try runPlain(["device", "pasteboard", "copy", "--device", device.identifier, "--timeout", "30"], timeout: 40, input: Data(text.utf8))
     }
 
-    /// The lock state `devicectl device info lockState` reports: true when locked, nil when it
-    /// reports none.
     public func isLocked(device: DeviceInfo) -> Bool? {
         guard let data = try? runJSON(["device", "info", "lockState", "--device", device.identifier], timeout: 30),
               let root = try? JSONValue.parse(data), case let .object(o)? = root["result"] else { return nil }
@@ -386,7 +384,6 @@ public final class Devicectl {
 }
 
 extension DevicectlParser {
-    /// true when a lockState result says locked.
     public static func lockState(_ o: [String: JSONValue]) -> Bool? {
         for (k, v) in o {
             let key = k.lowercased()

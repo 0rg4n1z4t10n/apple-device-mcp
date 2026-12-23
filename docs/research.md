@@ -85,3 +85,22 @@ Preference order: native with nothing on the device, then an app on the device, 
 | iPad as display | Sidecar via private `SidecarCore` (`SidecarDisplayManager`), as SidecarLauncher does; works on macOS 26 and 27 | iPad must be unlocked; recover by killing SidecarRelay through CoreDevice |
 
 Not possible: iPad as a Mac webcam, AirPlay to an iPad, AirDrop to a chosen device without a person.
+
+## Update: remote Macs and other Apple devices (23 December 2026)
+
+**Remote Mac, nothing installed:** speak Apple's RFB 3.889 to the remote Mac's own Screen Sharing server (`screensharingd`, TCP 5900) with the Mac account (security type 33 RSA/SRP, fallback 30). Apple's extensions give its own codec, clipboard, display selection and curtain mode. High Performance mode (HEVC 4:4:4 over SRTP, UDP 5900 to 5902) is documented by open-source reimplementations (AGPL, reference only). The remote Mac needs Screen Sharing or Remote Management with control turned on once in System Settings, and must have the fixes for CVE-2026-65400 (26.6.1) and CVE-2026-112473 (27.2). Suggested base: the [RoyalVNCKit fork](https://github.com/v-fil/royalvnc) (Swift, MIT). Device Hub doesn't target Macs.
+
+| Device | Route |
+| --- | --- |
+| Apple Watch, watchOS 27 | Device Hub CoreDevice path: live screen, touch, Digital Crown, side and Action buttons; network pairing without the iPhone |
+| Apple Watch, older | Through the iPhone's Apple Watch Mirroring, captured and tapped on the iPhone |
+| Vision Pro | `devicectl` management; picture through AirPlay Mirror My View or QuickTime over the Developer Strap; no native input |
+| HomePod and HomePod mini | pyatv: now playing, playback, volume, audio streaming |
+| HomeView | AirPlay receiver; likely the Apple TV path (tvOS 27.2 fork), needs a pyatv probe |
+| CarPlay | Device Hub's CarPlay Simulator for a USB iPhone only |
+| AirPods, AirTag | Private Bluetooth calls for AirPods modes; FindMy.py for locations after an Apple account sign-in |
+
+**macOS 27 and visionOS 27 disk images (checked 23 December 2026 on an Xcode 27.1 runner):**
+
+- macOS 27: only Siri evaluation tools, no screen or input service, so Device Hub can't drive a Mac.
+- visionOS 27: the same device services as iOS 27, except that input is a pointer, keyboard, buttons and scroll with no touch. It has a live stream, screenshots and recording of the main display, clipboard, files and apps. Its display service says "Remote control is not supported on this device", which matches Apple's note that Device Hub can't control a physical Vision Pro yet. The server should try the iOS 27 path with pointer events on a real headset.

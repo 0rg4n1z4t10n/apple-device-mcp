@@ -337,4 +337,18 @@ final class DeviceHubTests: XCTestCase {
         XCTAssertEqual(Simctl.primaryDisplayOption(msg), "--display=1")
         XCTAssertNil(Simctl.primaryDisplayOption("simctl io X failed: code=60"))
     }
+
+    func testLockIsJudgedFromTheScreen() {
+        let home = Thumbnail(pixels: [UInt8](repeating: 180, count: 100))
+        let lockScreen = Thumbnail(pixels: [UInt8](repeating: 60, count: 100))
+        let dark = Thumbnail(pixels: [UInt8](repeating: 2, count: 100))
+        typealias D = CoreDeviceDriver
+        XCTAssertEqual(D.judgeLock(reported: true, before: home, after: home),
+                       .unsure("devicectl reports it locked, but its screen still shows the same picture"))
+        XCTAssertEqual(D.judgeLock(reported: false, before: home, after: home), .unchanged)
+        XCTAssertEqual(D.judgeLock(reported: nil, before: home, after: home), .unchanged)
+        if case .locked = D.judgeLock(reported: true, before: home, after: lockScreen) {} else { XCTFail("changed and locked") }
+        if case .locked = D.judgeLock(reported: nil, before: home, after: dark) {} else { XCTFail("dark") }
+        if case .unsure = D.judgeLock(reported: false, before: home, after: lockScreen) {} else { XCTFail("changed but unlocked") }
+    }
 }

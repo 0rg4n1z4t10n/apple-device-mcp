@@ -78,12 +78,12 @@ extension FleetTools {
         if let query = deviceArg ?? (name == nil ? "iOS" : nil), let d = try? router.resolve(query), d.devicePlatform == .iOS {
             name = name ?? d.name
             if !d.isSimulator {
-                touchTools(for: d).releaseControl()
+                let tools = touchTools(for: d)
                 if lockFirst, isLocked(d) == false {
-                    try? withLink(d) { try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: 0x0C, usageCode: 0x30, hold: 0.08) }
-                    try await Task.sleep(nanoseconds: 2_000_000_000)
-                    notes.append("I locked \(d.name) for Continuity Camera; unlock it to control it through Device Hub again.")
+                    let said = await tools.lockPhone() ?? "\(d.name) couldn't be locked through Device Hub."
+                    notes.append(said.hasPrefix("Locked") ? "\(said) Continuity Camera needs it locked; unlock it to control it through Device Hub again." : "\(said) Continuity Camera may not find it until it is locked.")
                 }
+                tools.releaseControl()
             }
         }
         let seconds = min(max(try args.double("seconds") ?? 5, 1), 600)

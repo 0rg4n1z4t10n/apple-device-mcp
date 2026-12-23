@@ -344,30 +344,69 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
         _ = try await lock(locked)
     }
 
+    public enum LockCheck: Equatable {
+        case locked(String)
+        case unchanged
+        case unsure(String)
+    }
+
+    /// Judges a lock press from devicectl's lock state and a screenshot after it, compared with
+    /// one from before: a dark or changed screen with no unlocked report means it locked; the
+    /// same picture means the press did nothing.
+    static func judgeLock(reported: Bool?, before: Thumbnail?, after: Thumbnail?) -> LockCheck {
+        let dark = after?.isMostlyBlack == true
+        let unchanged: Bool = {
+            guard let before, let after, !dark else { return false }
+            return after.difference(to: before) < 0.02
+        }()
+        if dark { return .locked(reported == true ? "its screen went dark and it reports locked" : "its screen went dark") }
+        if unchanged { return reported == true ? .unsure("devicectl reports it locked, but its screen still shows the same picture") : .unchanged }
+        if reported == true { return .locked(after == nil ? "it reports locked (no screenshot to check)" : "it reports locked and its screen changed") }
+        if reported == false { return .unsure("its screen changed but it still reports unlocked") }
+        return after == nil ? .unsure("it reported no lock state and no screenshot came back") : .unsure("its screen changed, but it reported no lock state")
+    }
+
+    func lockCheck(_ d: DeviceInfo, before: Thumbnail?) async -> LockCheck {
+        var reported = devicectl.isLocked(device: d)
+        for _ in 0..<4 where reported != true {
+            try? await pause(0.75)
+            reported = devicectl.isLocked(device: d)
+        }
+        let after = (try? await capture()).flatMap { Thumbnail($0.image) }
+        return Self.judgeLock(reported: reported, before: before, after: after)
+    }
+
     public func lock(_ locked: Bool) async throws -> String {
         let d = try resolveDevice()
-        let before = devicectl.isLocked(device: d)
-        if locked, before == true { return "\(d.name) is already locked." }
-        if !locked, before == false { return "\(d.name) is already awake and unlocked; I didn't press the side button (that would lock it)." }
-        try await click(.side)
-        try await pause(1.5)
-        let after = devicectl.isLocked(device: d)
-        if locked {
-            if after == true { return "Locked \(d.name)." }
-            // With "Require Passcode" set to a delay the phone still reports unlocked for a
-            // while after locking; a black screen says the press did lock it.
-            if let shot = try? await capture(), Thumbnail(shot.image)?.isMostlyBlack == true {
-                return "Locked \(d.name) (its screen is off)."
-            }
-            if after == false {
-                try await click(.sideLonger)
-                try await pause(1.5)
-                if devicectl.isLocked(device: d) == true { return "Locked \(d.name) (on the second press)." }
-                return "Pressed the side button twice, but \(d.name) still reports unlocked. Its screen may be lit with Auto-Lock off; lock it on the phone."
-            }
-            return "Pressed the side button once; \(d.name) didn't report its lock state, so check a screenshot."
+        let state = devicectl.isLocked(device: d)
+        if !locked {
+            if state == false { return "\(d.name) is already awake and unlocked; I didn't press the side button (that would lock it)." }
+            try await click(.side)
+            return "Pressed the side button once to wake \(d.name) to the Lock Screen (a passcode still has to be entered on the phone)."
         }
-        return "Pressed the side button once to wake \(d.name) to the Lock Screen (a passcode still has to be entered on the phone)."
+        let before = (try? await capture()).flatMap { Thumbnail($0.image) }
+        if state == true, before?.isMostlyBlack != false { return "\(d.name) is already locked." }
+        // A press can be dropped or held back while Device Hub's picture stream is open, so the
+        // press is tried with the stream as it is, then closed, then open and closed after.
+        let attempts: [(String, () async throws -> Void)] = [
+            ("a side-button press", { try await self.click(.side) }),
+            ("a side-button press with Device Hub's picture stream closed", { self.releaseStream(); try await self.pause(0.5); try await self.click(.side) }),
+            ("a side-button press with the stream open, then closed", { try self.ensureStream(); try await self.click(.side); self.releaseStream() }),
+        ]
+        var tried: [String] = []
+        for (what, press) in attempts {
+            try await press()
+            tried.append(what)
+            switch await lockCheck(d, before: before) {
+            case .locked(let why):
+                return "Locked \(d.name) with \(what): \(why)."
+            case .unsure(let why):
+                return "Pressed the side button (\(tried.joined(separator: "; then "))), but I can't confirm \(d.name) locked: \(why). I stopped pressing, since another press could wake it. Check a screenshot, or lock it on the phone."
+            case .unchanged:
+                continue
+            }
+        }
+        return "\(d.name) didn't lock: its screen stayed the same after \(tried.joined(separator: ", ")). Lock it on the phone."
     }
 
     public func terminate(bundleId: String) async throws -> Bool {

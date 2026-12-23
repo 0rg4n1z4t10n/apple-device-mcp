@@ -62,6 +62,12 @@ public final class IPhoneTools: ToolProvider {
         if let cd = driver as? CoreDeviceDriver { cd.releaseStream() }
     }
 
+    /// Locks the phone through Device Hub and says what was checked, or nil without Device Hub.
+    public func lockPhone() async -> String? {
+        guard let cd = (try? await control(ButtonControl.self)) as? CoreDeviceDriver else { return nil }
+        do { return try await cd.lock(true) } catch { return "Couldn't lock the phone: \(error)" }
+    }
+
     public init(config: ServerConfig, driver: PhoneDriver? = nil, devicectl: Devicectl = Devicectl()) {
         self.config = config
         self.devicectl = devicectl

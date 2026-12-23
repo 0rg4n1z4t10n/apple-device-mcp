@@ -177,10 +177,11 @@ public final class FleetTools: ToolProvider {
                                             "expect_reply": b("Wait for the device's answer. Default true."),
                                             "timeout": n("Seconds, default 15.")], required: ["feature", "message"])),
         ToolDefinition(name: "remote", title: "Siri Remote",
-                       description: "Presses Siri Remote buttons on an Apple TV: up, down, left, right, select, menu (back), home (TV button), play_pause, volume_up, volume_down, mute, power, siri, next, previous. On a developer-paired Apple TV with tvOS 27 it goes through Device Hub's HID service; otherwise, or if that fails, through the Remote app's protocol (appletv_press, needs the Apple TV paired with appletv_pair_start).",
+                       description: "Presses Siri Remote buttons on an Apple TV: up, down, left, right, select, menu (back), home (TV button), play_pause, volume_up, volume_down, mute, power, siri, next, previous. route auto (default) uses the Remote app's protocol whenever the Apple TV is paired for it (appletv_pair_start), and Device Hub's HID service on tvOS 27 only when it isn't; the result says which was used. With Device Hub, menu and home are checked against the screen.",
                        inputSchema: schema(["buttons": ["type": "array", "items": ["type": "string"], "description": "Buttons to press in order."],
                                             "action": ["type": "string", "enum": ["single", "double", "hold"], "description": "single (default), double or hold (about 1 s, for context menus)."],
                                             "delay": n("Seconds between presses. Default 0.3."),
+                                            "route": ["type": "string", "enum": ["auto", "remote", "devicehub"], "description": "auto (default): the Remote protocol, else Device Hub. remote or devicehub: only that one."],
                                             "screenshot_after": b("Return a screenshot afterwards. Default false.")], required: ["buttons"])),
         ToolDefinition(name: "crown", title: "Digital Crown",
                        description: "Apple Watch (watchOS 27, through Device Hub): press the Digital Crown, double-press it, or turn it. Turning scrolls the screen by the amount given, as a swipe, since Device Hub's own crown events aren't confirmed yet. The side button is press_button side.",
@@ -476,7 +477,13 @@ public final class FleetTools: ToolProvider {
         if Self.watchTakesTouch(device), Self.watchTouchTools.contains(short) {
             return await touchTools(for: device).call(name: iphoneName, arguments: forward)
         }
-        return try await nonTouch(short: short, iphoneName: iphoneName, device: device, args: args, arguments: forward)
+        let r = try await nonTouch(short: short, iphoneName: iphoneName, device: device, args: args, arguments: forward)
+        if ["open_app", "close_app", "open_url"].contains(short), !r.isError, (try args.bool("screenshot_after")) ?? false,
+           !r.content.contains(where: { if case .image = $0 { return true }; return false }) {
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            return await appendScreenshot(r, device)
+        }
+        return r
     }
 
     /// The Apple TV helper's tool for the same job, called with the device's name.
@@ -525,7 +532,8 @@ public final class FleetTools: ToolProvider {
         case "press_button", "home":
             let button = short == "home" ? "home" : try args.requireString("button")
             if platform == .tvOS {
-                return try await remote(Args(["buttons": .array([.string(button)]), "device": .string(d.identifier)]))
+                return try await remote(Args(["buttons": .array([.string(button)]), "device": .string(d.identifier),
+                                              "screenshot_after": arguments["screenshot_after"] ?? false]))
             }
             let map: [String: (UInt64, UInt64)] = ["home": (0x0C, 0x40), "menu": (0x0C, 0x40), "crown": (0x0C, 0x40), "volume_up": (0x0C, 0xE9), "volume_down": (0x0C, 0xEA),
                                                    "power": (0x0C, 0x30), "side": (0x0C, 0x30), "mute": (0x0C, 0xE2)]
@@ -1030,58 +1038,74 @@ public final class FleetTools: ToolProvider {
             }
             return try await afterRemote(.text("Pressed \(buttons.joined(separator: ", ")) on \(d.name) through WebDriverAgent."), d, args)
         }
-        // The TV's Device Hub link is down (an idle Apple TV): its Remote pairing answers at once,
-        // so try that first, then bring the link up for Device Hub.
-        if let d = device, d.devicePlatform == .tvOS, !d.isConnected, let appleTV, appleTV.isInstalled {
+        let route = (try args.string("route") ?? "auto").lowercased()
+        guard ["auto", "remote", "devicehub"].contains(route) else { throw ToolError("route must be auto, remote or devicehub.") }
+        if route != "devicehub", let appleTV, appleTV.isInstalled {
             var out: [ToolContent] = []
             var failed: ToolResult?
             for (i, b) in buttons.enumerated() {
-                let r = appleTV.call("press", arguments: ["button": .string(b), "action": .string(action), "route": "remote", "device": .string(d.name)])
+                var a: [String: JSONValue] = ["button": .string(b), "action": .string(action), "route": "remote"]
+                if let n = try device?.name ?? args.string("device") { a["device"] = .string(n) }
+                let r = appleTV.call("press", arguments: a)
                 if r.isError { failed = r; break }
                 out.append(contentsOf: r.content)
                 if i + 1 < buttons.count { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
             }
-            if failed == nil { return try await afterRemote(ToolResult(content: out + [.text("(Remote protocol)")]), d, args) }
-            if !out.isEmpty { return ToolResult(content: out + (failed?.content ?? []), isError: true) }
+            if failed == nil {
+                let res = ToolResult(content: out + [.text("Pressed \(buttons.joined(separator: ", ")) through the Remote protocol.")])
+                if let d = device { return try await afterRemote(res, d, args) }
+                return res
+            }
+            if !out.isEmpty || route == "remote" { return ToolResult(content: out + (failed?.content ?? []), isError: true) }
             why = "Remote protocol: \(failed?.textContent.prefix(300) ?? "")"
         }
-        if let d = device, d.devicePlatform == .tvOS, CoreDeviceRequests.frameworkAvailable {
-            do {
-                for (i, b) in buttons.enumerated() {
-                    guard let (page, code) = Self.tvButtons[b] else { throw ToolError("Device Hub has no mapping for \(b).") }
-                    let presses = action == "double" ? 2 : 1
-                    for _ in 0..<presses {
-                        try withLink(d) { try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: page, usageCode: code, hold: action == "hold" ? 1.0 : 0.06) }
-                    }
-                    if i + 1 < buttons.count { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
+        guard let d = device, CoreDeviceRequests.frameworkAvailable, route != "remote" else {
+            throw ToolError("Couldn't press the Apple TV's buttons. \(why.isEmpty ? "Pair it for the Remote protocol with appletv_pair_start." : why)")
+        }
+        let checked: Set<String> = ["menu", "back", "home", "tv"]
+        var notes: [String] = []
+        do {
+            for (i, b) in buttons.enumerated() {
+                guard let (page, code) = Self.tvButtons[b] else { throw ToolError("Device Hub has no mapping for \(b).") }
+                let before = checked.contains(b) ? tvThumbnail(d) : nil
+                for _ in 0..<(action == "double" ? 2 : 1) {
+                    try withLink(d) { try CoreDeviceRequests.pressButton(deviceIdentifier: d.identifier, usagePage: page, usageCode: code, hold: action == "hold" ? 1.0 : 0.06) }
                 }
-                return try await afterRemote(.text("Pressed \(buttons.joined(separator: ", ")) on \(d.name) through Device Hub."), d, args)
-            } catch {
-                why = (why.isEmpty ? "" : why + " ") + "Device Hub: \(error)"
+                if let before {
+                    try await Task.sleep(nanoseconds: 800_000_000)
+                    if let after = tvThumbnail(d), after.difference(to: before) < 0.01 {
+                        notes.append("\(b) went through Device Hub, but the screen didn't change, so it most likely did nothing; pair the Apple TV for the Remote protocol (appletv_pair_start) for menu and home.")
+                    }
+                }
+                if i + 1 < buttons.count { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
             }
+        } catch {
+            throw ToolError("Couldn't press the Apple TV's buttons. \(why.isEmpty ? "" : why + " ")Device Hub: \(error)")
         }
-        guard let appleTV, appleTV.isInstalled else {
-            throw ToolError("Couldn't press the Apple TV's buttons. \(why)")
-        }
-        var out: [ToolContent] = []
-        for b in buttons {
-            var a: [String: JSONValue] = ["button": .string(b), "action": .string(action)]
-            if let n = try device?.name ?? args.string("device") { a["device"] = .string(n) }
-            let r = appleTV.call("press", arguments: a)
-            if r.isError { return ToolResult(content: r.content + [.text(why)], isError: true) }
-            out.append(contentsOf: r.content)
-            try await Task.sleep(nanoseconds: UInt64(delay * 1e9))
-        }
-        let res = ToolResult(content: out + [.text("(Remote protocol\(why.isEmpty ? "" : "; \(why)"))")])
-        if let d = device { return try await afterRemote(res, d, args) }
-        return res
+        let said = "Pressed \(buttons.joined(separator: ", ")) on \(d.name) through Device Hub\(why.isEmpty ? "" : " (\(why))")."
+        let res = ToolResult(content: [.text(([said] + notes).joined(separator: "\n"))], isError: notes.count == buttons.count)
+        return try await afterRemote(res, d, args)
+    }
+
+    /// A small copy of the Apple TV's screen through Device Hub, for telling whether a press did anything.
+    func tvThumbnail(_ d: DeviceInfo) -> Thumbnail? {
+        guard let data = try? devicectl.screenshot(device: d), let img = try? ImageCodec.decode(data) else { return nil }
+        return Thumbnail(img)
     }
 
     func afterRemote(_ r: ToolResult, _ d: DeviceInfo, _ args: Args) async throws -> ToolResult {
         guard (try args.bool("screenshot_after")) ?? false else { return r }
         try await Task.sleep(nanoseconds: 700_000_000)
+        return await appendScreenshot(r, d)
+    }
+
+    func appendScreenshot(_ r: ToolResult, _ d: DeviceInfo) async -> ToolResult {
         var out = r
-        if let shot = try? await screenshot(d, args: Args([:])) { out.content.append(contentsOf: shot.content) }
+        do {
+            out.content.append(contentsOf: try await screenshot(d, args: Args([:])).content)
+        } catch {
+            out.content.append(.text("No screenshot afterwards: \(error)"))
+        }
         return out
     }
 

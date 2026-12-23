@@ -1,0 +1,73 @@
+name: Apple device tunnel
+description: >
+  Connect this job to the Apple devices shared by a Mac running `apple-device-tunnel host serve`.
+  The job proves who it is with its GitHub OIDC token (needs `permissions: id-token: write`), so
+  no secret is stored in the repository.
+inputs:
+  url:
+    description: The host's address, e.g. wss://devices.example.com/v1/tunnel (a repository variable, not a secret)
+    required: true
+  host-key:
+    description: The host's public key, adtpub1:... (public; pins the host)
+    required: true
+  usbmux:
+    description: Start a usbmuxd socket and export USBMUXD_SOCKET_ADDRESS (true/false)
+    default: "false"
+  forward:
+    description: Device ports to forward, one [BIND:]LOCALPORT:DEVICE:PORT per line
+    default: ""
+outputs:
+  devices:
+    description: The devices this job may use (JSON)
+    value: ${{ steps.check.outputs.devices }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache-dependency-path: ${{ github.action_path }}/go.sum
+    - name: Build the tunnel client
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/apple-device-tunnel"
+        go build -trimpath -o "$RUNNER_TEMP/apple-device-tunnel/apple-device-tunnel" ./cmd/apple-device-tunnel
+        echo "$RUNNER_TEMP/apple-device-tunnel" >> "$GITHUB_PATH"
+    - name: Connect
+      id: check
+      shell: bash
+      env:
+        APPLE_DEVICE_TUNNEL_URL: ${{ inputs.url }}
+        APPLE_DEVICE_TUNNEL_HOST_KEY: ${{ inputs.host-key }}
+      run: |
+        echo "APPLE_DEVICE_TUNNEL_URL=$APPLE_DEVICE_TUNNEL_URL" >> "$GITHUB_ENV"
+        echo "APPLE_DEVICE_TUNNEL_HOST_KEY=$APPLE_DEVICE_TUNNEL_HOST_KEY" >> "$GITHUB_ENV"
+        bin="$RUNNER_TEMP/apple-device-tunnel/apple-device-tunnel"
+        "$bin" devices | tee "$RUNNER_TEMP/apple-device-tunnel/devices.json"
+        { echo 'devices<<ADT_EOF'; cat "$RUNNER_TEMP/apple-device-tunnel/devices.json"; echo 'ADT_EOF'; } >> "$GITHUB_OUTPUT"
+    - name: Start usbmuxd and port forwards
+      if: inputs.usbmux == 'true' || inputs.forward != ''
+      shell: bash
+      env:
+        FORWARD: ${{ inputs.forward }}
+        USBMUX: ${{ inputs.usbmux }}
+      run: |
+        dir="$RUNNER_TEMP/apple-device-tunnel"
+        if [ "$USBMUX" = true ]; then
+          sock="$dir/usbmuxd.sock"
+          nohup "$dir/apple-device-tunnel" usbmux --listen "unix:$sock" > "$dir/usbmux.log" 2>&1 &
+          for _ in $(seq 50); do [ -S "$sock" ] && break; sleep 0.2; done
+          [ -S "$sock" ] || { cat "$dir/usbmux.log"; exit 1; }
+          echo "USBMUXD_SOCKET_ADDRESS=UNIX:$sock" >> "$GITHUB_ENV"
+        fi
+        args=()
+        while IFS= read -r line; do
+          line="$(echo "$line" | xargs)"
+          [ -n "$line" ] && args+=(-L "$line")
+        done <<< "$FORWARD"
+        if [ ${#args[@]} -gt 0 ]; then
+          nohup "$dir/apple-device-tunnel" forward "${args[@]}" > "$dir/forward.log" 2>&1 &
+          sleep 1
+          cat "$dir/forward.log"
+        fi

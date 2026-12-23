@@ -39,7 +39,10 @@ else:
     # newest first, and keep the first one the runtime accepts.
     listed = [t for t in rt.get("supportedDeviceTypes", []) if t["name"].startswith(NAME)]
     every = [t for t in reversed(data.get("devicetypes", [])) if t["name"].startswith(NAME)]
-    types = plain_first(listed or every)
+    # The runtime's own list first, then every other type of that name (a runtime may list only
+    # a two-screen model and still accept a single-screen one); single-screen models first.
+    ids = {t["identifier"] for t in listed}
+    types = plain_first(listed + [t for t in every if t["identifier"] not in ids])
     udid = None
     errors = []
     for t in types:
@@ -55,5 +58,6 @@ else:
         sys.exit(2)
 subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True)
 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)
-print(f"{rt['name']}: {udid}", file=sys.stderr)
+name = next((d["name"] for d in json.loads(simctl("list", "-j", "devices"))["devices"].get(rt["identifier"], []) if d["udid"] == udid), "?")
+print(f"{rt['name']}: {name} {udid}", file=sys.stderr)
 print(udid)

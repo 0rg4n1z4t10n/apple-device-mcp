@@ -64,7 +64,12 @@ if [ -n "$HELPER_TGZ" ]; then
   tar -xzf "$HELPER_TGZ" -C "$STAGE"
   test -x "$STAGE/appletv-mcp/appletv-mcp"
   mv "$STAGE/appletv-mcp" "$ROOT/usr/local/lib/apple-device-mcp/appletv"
-  "$ROOT/usr/local/lib/apple-device-mcp/appletv/appletv-mcp" --version
+  HELPER_EXE="$ROOT/usr/local/lib/apple-device-mcp/appletv/appletv-mcp"
+  if lipo -archs "$HELPER_EXE" | grep -qw "$(uname -m)"; then
+    "$HELPER_EXE" --version
+  else
+    echo "Apple TV helper is built for $(lipo -archs "$HELPER_EXE"), not this $(uname -m) Mac; not running it"
+  fi
 else
   echo "warning: no Apple TV helper given; the package will have no appletv_* tools" >&2
 fi

@@ -189,7 +189,7 @@ jobs:
           test "$(/usr/local/bin/apple-device-tunnel --version)" = "${{ needs.version.outputs.version }}"
           lipo -info /usr/local/bin/apple-device-tunnel
           /usr/local/bin/apple-device-mcp doctor || true
-          APPLETV_HELPER_EXPECTED=1 python3 scripts/smoke_test.py /usr/local/bin/apple-device-mcp
+          APPLETV_HELPER_EXPECTED=$([ "$(uname -m)" = arm64 ] && echo 1 || echo 0) python3 scripts/smoke_test.py /usr/local/bin/apple-device-mcp
           # The helper keeps its state in the server's own folder, never ~/.pyatv.conf or ~/.pymobiledevice3.
           test ! -e ~/.pyatv.conf && test ! -e ~/.pymobiledevice3 && test ! -e ~/.local/share/pymobiledevice3
           ls -la ~/Library/"Application Support"/apple-device-mcp/appletv || true

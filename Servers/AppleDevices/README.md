@@ -80,6 +80,7 @@ Apple TV helper, a self-contained program inside the package, offered as `applet
 | `devicectl`, `devicectl_help` | all | Any devicectl command (processes, install, files, orientation, simulate location, appearance, profiles, sysdiagnose, rename, ...) |
 | `coredevice_action`, `coredevice_feature` | all | Any CoreDevice action, or any feature service on the device, as JSON mapped to XPC: everything Device Hub reaches |
 | `developer_disk_image`, `pair_device`, `phone_setup`, `self_check`, `control_status` | all / iPhone | Setup and diagnosis |
+| `remote_mac` | another Mac | Its own Screen Sharing, signed in with that Mac's account (`apple-device-mcp mac-login HOST` keeps it in the Keychain): screenshot, click, double/right click, drag, scroll, type, key chords, clipboard. Never the legacy VNC password. The remote Mac should run macOS 26.6.1, 27.2 or later |
 | `appletv_*` | Apple TV | The helper: discover, pair, press, swipe, type, apps, playback, power, volume, now playing, screenshots, live picture, recording, developer pairing, Developer Mode, remote automation probe |
 
 Tools that change the screen accept `screenshot_after: true`.

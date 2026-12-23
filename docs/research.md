@@ -100,4 +100,7 @@ Not possible: iPad as a Mac webcam, AirPlay to an iPad, AirDrop to a chosen devi
 | CarPlay | Device Hub's CarPlay Simulator for a USB iPhone only |
 | AirPods, AirTag | Private Bluetooth calls for AirPods modes; FindMy.py for locations after an Apple account sign-in |
 
-Not yet checked: what the macOS 27 and visionOS 27 developer disk images contain (an earlier runner dump stopped before them).
+**macOS 27 and visionOS 27 disk images (checked 23 December 2026 on an Xcode 27.1 runner):**
+
+- macOS 27: only Siri evaluation tools, no screen or input service, so Device Hub can't drive a Mac.
+- visionOS 27: the same device services as iOS 27, except that input is a pointer, keyboard, buttons and scroll with no touch. It has a live stream, screenshots and recording of the main display, clipboard, files and apps. Its display service says "Remote control is not supported on this device", which matches Apple's note that Device Hub can't control a physical Vision Pro yet. The server should try the iOS 27 path with pointer events on a real headset.

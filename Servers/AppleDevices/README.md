@@ -146,7 +146,7 @@ python3 scripts/boot_simulator.py Watch && python3 scripts/e2e_fleet_simulators.
 ```
 
 CI: `.github/workflows/apple-device-mcp.yml` (calls `appletv-mcp.yml` for the helper, whose Python
-tooling runs through uv). Releases run it when VERSION changes on main.
+tooling runs through uv). Releases run it when VERSION changes on master.
 
 The CoreDevice wire format, the picture-stream start sequence and the tunnel keep-alive come from
 [ipb](https://github.com/ipbtools/ipb) (MIT); message shapes are documented by pymobiledevice3.

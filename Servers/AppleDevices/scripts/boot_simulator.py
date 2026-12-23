@@ -19,8 +19,12 @@ def simctl(*args):
 
 
 data = json.loads(simctl("list", "-j"))
-runtimes = [r for r in data["runtimes"] if r.get("isAvailable") and r.get("platform", r["name"].split()[0]) in (PLATFORM, "visionOS" if PLATFORM == "xrOS" else PLATFORM)]
-runtimes.sort(key=lambda r: [int(x) for x in r["version"].split(".")])
+# iPads may have a runtime of their own (iPadOS) in newer Xcodes; it wins over iOS when present.
+platforms = {PLATFORM, "visionOS" if PLATFORM == "xrOS" else PLATFORM}
+if kind == "iPad":
+    platforms.add("iPadOS")
+runtimes = [r for r in data["runtimes"] if r.get("isAvailable") and r.get("platform", r["name"].split()[0]) in platforms]
+runtimes.sort(key=lambda r: ([int(x) for x in r["version"].split(".")], r.get("platform", r["name"].split()[0]) == "iPadOS"))
 if not runtimes:
     print(f"no {PLATFORM} runtime installed", file=sys.stderr)
     sys.exit(2)
@@ -38,7 +42,13 @@ else:
     # (Xcode 27's iOS 27.2 has no iPads), so fall back to every device type of that name,
     # newest first, and keep the first one the runtime accepts.
     listed = [t for t in rt.get("supportedDeviceTypes", []) if t["name"].startswith(NAME)]
+    # simctl lists device types oldest first: try the newest first (old models are refused by
+    # new runtimes with "Incompatible device").
     every = [t for t in reversed(data.get("devicetypes", [])) if t["name"].startswith(NAME)]
+    every.sort(key=lambda t: t.get("minRuntimeVersion", 0), reverse=True)
+    rv = rt.get("version", "0").split(".")
+    rnum = (int(rv[0]) << 16) | ((int(rv[1]) if len(rv) > 1 else 0) << 8)
+    every = [t for t in every if t.get("maxRuntimeVersion", 1 << 30) >= rnum]
     # The runtime's own list first, then every other type of that name (a runtime may list only
     # a two-screen model and still accept a single-screen one); single-screen models first.
     ids = {t["identifier"] for t in listed}
@@ -53,8 +63,9 @@ else:
             break
         errors.append(f"{t['name']}: {r.stderr.strip()[:120]}")
     if not udid:
-        print(f"no {NAME} device type works with {rt['name']}", file=sys.stderr)
-        print("\n".join(errors[:8]), file=sys.stderr)
+        print(f"no {NAME} device type works with {rt['name']} (tried {len(types)})", file=sys.stderr)
+        print("runtimes: " + ", ".join(f"{r['name']} [{r.get('platform', '?')}]" for r in data["runtimes"] if r.get("isAvailable")), file=sys.stderr)
+        print("\n".join(errors[-8:]), file=sys.stderr)
         sys.exit(2)
 subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True)
 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)

@@ -1,8 +1,9 @@
 # Builds and tests the one Apple device MCP server (Servers/AppleDevices) on GitHub's macOS runners,
 # with the Apple TV helper (Servers/AppleTV, built by appletv-mcp.yml) inside its package.
 # The release workflow calls this with a version; the release files end up in one artifact named
-# "apple-device-mcp": the PKG, the bare binary zip, and the unsigned WebDriverAgent runners
-# (iOS and tvOS) with their re-sign script.
+# "apple-device-mcp": the PKG, the bare binary zip, the unsigned WebDriverAgent runners (iOS and
+# tvOS) with their re-sign script, and the device tunnel's Linux downloads (Tunnel/, Go; its macOS
+# binary goes in the PKG).
 name: apple-device-mcp
 
 on:
@@ -10,11 +11,13 @@ on:
     branches: ["claude/**"]
     paths:
       - "Servers/**"
+      - "Tunnel/**"
       - ".github/workflows/apple-device-mcp.yml"
       - ".github/workflows/appletv-mcp.yml"
   pull_request:
     paths:
       - "Servers/**"
+      - "Tunnel/**"
       - ".github/workflows/apple-device-mcp.yml"
   workflow_dispatch:
   workflow_call:
@@ -58,9 +61,48 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
 
+  # The device tunnel (Tunnel/, Go): tests on Linux, then the macOS slices for the PKG and the
+  # Linux downloads for the release.
+  tunnel:
+    if: ${{ inputs.mode != 'tests' }}
+    needs: [version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Tunnel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Tunnel/go.mod
+          cache-dependency-path: Tunnel/go.sum
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: Build
+        run: |
+          scripts/build.sh "${{ needs.version.outputs.version }}" "$RUNNER_TEMP/tunnel"
+          ls -lR "$RUNNER_TEMP/tunnel"
+          tar -xzf "$RUNNER_TEMP/tunnel/apple-device-tunnel-${{ needs.version.outputs.version }}-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/apple-device-tunnel" --version)" = "${{ needs.version.outputs.version }}"
+      - name: Upload macOS slices
+        uses: actions/upload-artifact@v4
+        with:
+          name: tunnel-darwin
+          path: ${{ runner.temp }}/tunnel/darwin/*
+          if-no-files-found: error
+      - name: Upload Linux downloads
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-device-mcp-part-tunnel
+          path: ${{ runner.temp }}/tunnel/*.tar.gz
+          if-no-files-found: error
+
   build:
     if: ${{ inputs.mode != 'tests' }}
-    needs: [version, appletv]
+    needs: [version, appletv, tunnel]
     runs-on: xcode-27
     timeout-minutes: 45
     defaults:
@@ -83,10 +125,17 @@ jobs:
           name: appletv-release
           path: ${{ runner.temp }}/appletv
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: tunnel-darwin
+          path: ${{ runner.temp }}/tunnel
+
       - name: Build package
         run: |
-          ls -l "$RUNNER_TEMP/appletv"
-          scripts/build-pkg.sh "${{ needs.version.outputs.version }}" "$RUNNER_TEMP/dist" "$(ls "$RUNNER_TEMP"/appletv/appletv-mcp-*-macos-*.tar.gz | head -1)"
+          ls -l "$RUNNER_TEMP/appletv" "$RUNNER_TEMP/tunnel"
+          lipo -create -output "$RUNNER_TEMP/apple-device-tunnel" "$RUNNER_TEMP/tunnel/arm64" "$RUNNER_TEMP/tunnel/amd64"
+          TUNNEL_BIN="$RUNNER_TEMP/apple-device-tunnel" \
+            scripts/build-pkg.sh "${{ needs.version.outputs.version }}" "$RUNNER_TEMP/dist" "$(ls "$RUNNER_TEMP"/appletv/appletv-mcp-*-macos-*.tar.gz | head -1)"
 
       - name: Install package and smoke test
         run: |
@@ -94,6 +143,8 @@ jobs:
           pkgutil --files io.github.0rg4n1z4t10n.apple-device-mcp | head -20
           /usr/local/bin/apple-device-mcp --version
           /usr/local/bin/apple-device-mcp --help | head -5
+          test "$(/usr/local/bin/apple-device-tunnel --version)" = "${{ needs.version.outputs.version }}"
+          lipo -info /usr/local/bin/apple-device-tunnel
           /usr/local/bin/apple-device-mcp doctor || true
           APPLETV_HELPER_EXPECTED=1 python3 scripts/smoke_test.py /usr/local/bin/apple-device-mcp
           # The helper keeps its state in the server's own folder, never ~/.pyatv.conf or ~/.pymobiledevice3.
@@ -334,7 +385,7 @@ jobs:
 
   artifact:
     if: ${{ inputs.mode != 'tests' }}
-    needs: [build, wda]
+    needs: [build, wda, tunnel]
     runs-on: ubuntu-latest
     steps:
       - name: Merge release files into one artifact

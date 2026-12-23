@@ -237,6 +237,15 @@ final class DeviceHubTests: XCTestCase {
     /// Xcode 27's devicectl lists simulators beside real devices ("sameMachine"). They are
     /// marked as simulators, a booted one is reached through simctl, and with no device named a
     /// real device is picked.
+    func testAllowedDevices() {
+        XCTAssertNil(DeviceRouter.allowedFromEnvironment([:]))
+        XCTAssertEqual(DeviceRouter.allowedFromEnvironment(["APPLE_DEVICE_MCP_ALLOWED_DEVICES": " Pedro's iPhone , TV-1 ,"]), ["Pedro's iPhone", "TV-1"])
+        let r = DeviceRouter(devicectl: Devicectl(), allowed: ["tv-1"])
+        XCTAssertTrue(r.isAllowed(DeviceInfo(identifier: "TV-1", name: "Living Room")))
+        XCTAssertFalse(r.isAllowed(DeviceInfo(identifier: "PHONE", name: "iPhone")))
+        XCTAssertTrue(DeviceRouter(devicectl: Devicectl(), allowed: nil).isAllowed(DeviceInfo(identifier: "X", name: "Y")))
+    }
+
     func testToolNamesInMessages() {
         let r = FleetTools.withToolNames(.text("Use iphone_read_screen and iphone_tap_text, or iphone_status. Type with iphone_type_text."))
         XCTAssertEqual(r.textContent, "Use read_screen and tap_text, or control_status. Type with type_text.")

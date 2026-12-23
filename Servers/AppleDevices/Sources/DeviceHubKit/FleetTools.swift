@@ -230,9 +230,15 @@ public final class FleetTools: ToolProvider {
     // MARK: Dispatch
 
     public func call(name: String, arguments: [String: JSONValue]) async -> ToolResult {
+        if router.allowed != nil, let refusal = allowedRefusal(name, arguments) { return .error(refusal) }
         if let appleTV, name.hasPrefix(appleTV.prefix) {
             var args = arguments
             for (k, v) in args where v == .null { args.removeValue(forKey: k) }
+            // Limited to some devices: the helper would otherwise find any Apple TV on the network.
+            if router.allowed != nil, (args["device"]?.stringValue ?? "").isEmpty,
+               let tv = try? router.devices().first(where: { $0.devicePlatform == .tvOS }) {
+                args["device"] = .string(tv.name)
+            }
             // The helper finds Apple TVs by name on the network: turn a list_devices identifier
             // or UDID into that name, and refuse a device that isn't an Apple TV.
             if let q = args["device"]?.stringValue, !q.isEmpty, let all = try? router.devices(),
@@ -312,6 +318,44 @@ public final class FleetTools: ToolProvider {
             return .error(e.message)
         } catch {
             return .error(String(describing: error))
+        }
+    }
+
+    /// With APPLE_DEVICE_MCP_ALLOWED_DEVICES set, the tools that reach a device without the
+    /// device list (Mac-side capture, Sidecar, raw devicectl with its own --device) only take a
+    /// device that is on it. The device list itself is already limited.
+    func allowedRefusal(_ name: String, _ arguments: [String: JSONValue]) -> String? {
+        let limit = "This server is limited to \(router.allowedDescription)."
+        func check(_ key: String) -> String? {
+            guard let v = arguments[key]?.stringValue, !v.isEmpty else {
+                return "\(limit) Name the device (\(key)) for \(name)."
+            }
+            return router.isAllowed(name: v) ? nil : "\(limit) \(v) isn't one of them."
+        }
+        switch name {
+        case "quicktime_capture":
+            let action = arguments["action"]?.stringValue ?? "list"
+            return action == "list" ? nil : (arguments["screen"] != nil ? check("screen") : check("device"))
+        case "camera":
+            let action = arguments["action"]?.stringValue ?? "list"
+            return action == "list" ? nil : (arguments["camera"] != nil ? check("camera") : check("device"))
+        case "sidecar":
+            let action = arguments["action"]?.stringValue ?? "list"
+            return ["list", "status"].contains(action) ? nil : check("ipad")
+        case "devicectl":
+            let argv = (arguments["args"]?.arrayValue ?? []).compactMap(\.stringValue)
+            if let i = argv.firstIndex(where: { $0 == "--device" || $0 == "-d" }), i + 1 < argv.count {
+                return router.isAllowed(name: argv[i + 1]) ? nil : "\(limit) \(argv[i + 1]) isn't one of them."
+            }
+            return nil
+        default:
+            guard let appleTV, name.hasPrefix(appleTV.prefix) else { return nil }
+            let tvs = (try? router.devices().filter { $0.devicePlatform == .tvOS }) ?? []
+            if let q = arguments["device"]?.stringValue, !q.isEmpty {
+                let known = tvs.contains { [$0.name, $0.identifier, $0.udid ?? ""].contains { $0.caseInsensitiveCompare(q) == .orderedSame } }
+                return known || router.isAllowed(name: q) ? nil : "\(limit) \(q) isn't one of them."
+            }
+            return tvs.isEmpty ? "\(limit) None of them is an Apple TV." : nil
         }
     }
 

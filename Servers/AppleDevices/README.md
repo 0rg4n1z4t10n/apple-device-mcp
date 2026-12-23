@@ -27,7 +27,9 @@ Apple TV helper, a self-contained program inside the package, offered as `applet
 
 1. Download `apple-device-mcp-VERSION.pkg` from the latest
    [release](https://github.com/0rg4n1z4t10n/apple-device-mcp/releases) and open it. It installs
-   `/usr/local/bin/apple-device-mcp` and the Apple TV helper in `/usr/local/lib/apple-device-mcp`.
+   `/usr/local/bin/apple-device-mcp`, the Apple TV helper in `/usr/local/lib/apple-device-mcp`, and
+   `/usr/local/bin/apple-device-tunnel`, which reaches these devices from elsewhere (see
+   [Tunnel](../../Tunnel/README.md); its Linux builds are on the release too).
    The package is unsigned; sign it with your Developer ID if you prefer
    (`productsign --sign "Developer ID Installer: …" in.pkg out.pkg`), or right-click > Open.
 2. Add it to Claude Code (and remove the older separate servers if you had them):
@@ -105,6 +107,7 @@ capture never opens a camera (Continuity Camera devices are skipped).
 | | `APPLE_DEVICE_MCP_WDA_BUNDLE_ID` | any `*WebDriverAgentRunner*.xctrunner` |
 | `--scale N` | `APPLE_DEVICE_MCP_SCALE` | `2` screenshot pixels per point |
 | `--no-appletv-helper` | `APPLE_DEVICE_MCP_APPLETV_HELPER=off` | helper on |
+| | `APPLE_DEVICE_MCP_ALLOWED_DEVICES` | every device; a comma-separated list of names, identifiers or UDIDs limits the server to those (for a tunnel client allowed only some devices) |
 | | `APPLETV_MCP_*` | the helper's own settings (see Servers/AppleTV/README.md) |
 
 ## What is tested, and what only a real device can prove

@@ -3,6 +3,7 @@
 #   scripts/build-pkg.sh VERSION OUTPUT_DIR [APPLETV_HELPER_TARBALL]
 # Produces OUTPUT_DIR/apple-device-mcp-VERSION.pkg, which installs
 #   /usr/local/bin/apple-device-mcp
+#   /usr/local/bin/apple-device-tunnel  the device tunnel (Tunnel/), when TUNNEL_BIN names its universal binary
 #   /usr/local/lib/apple-device-mcp/AppleDeviceCamera.app  Continuity Camera (iPhone camera and mic)
 #   /usr/local/lib/apple-device-mcp/appletv/   the Apple TV helper (self-contained, from the
 #                                              Apple TV build's appletv-mcp-*-macos-arm64.tar.gz)
@@ -49,6 +50,15 @@ sed "s/0\.0\.0-dev/$VERSION/g" CameraHelper/Info.plist > "$APP/Contents/Info.pli
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --sign - "$APP"
 "$APP/Contents/MacOS/AppleDeviceCamera" --version | grep -q "$VERSION"
+
+if [ -n "${TUNNEL_BIN:-}" ]; then
+  cp "$TUNNEL_BIN" "$ROOT/usr/local/bin/apple-device-tunnel"
+  chmod 755 "$ROOT/usr/local/bin/apple-device-tunnel"
+  codesign --force --sign - "$ROOT/usr/local/bin/apple-device-tunnel"
+  "$ROOT/usr/local/bin/apple-device-tunnel" --version | grep -qx "$VERSION"
+else
+  echo "warning: no TUNNEL_BIN given; the package will have no apple-device-tunnel" >&2
+fi
 
 if [ -n "$HELPER_TGZ" ]; then
   tar -xzf "$HELPER_TGZ" -C "$STAGE"

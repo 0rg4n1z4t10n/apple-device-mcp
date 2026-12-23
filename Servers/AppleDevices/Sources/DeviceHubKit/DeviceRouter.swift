@@ -61,10 +61,39 @@ public final class DeviceRouter {
     private var lastSimulators: [DeviceInfo] = []
     public var cacheSeconds: TimeInterval = 10
 
-    public init(devicectl: Devicectl, simctl: Simctl? = nil) {
+    /// Devices this server may reach, from APPLE_DEVICE_MCP_ALLOWED_DEVICES (comma-separated
+    /// names, identifiers or UDIDs; for example a tunnel client limited to some devices). nil
+    /// means every device.
+    public var allowed: [String]?
+
+    public init(devicectl: Devicectl, simctl: Simctl? = nil,
+                allowed: [String]? = DeviceRouter.allowedFromEnvironment()) {
         self.devicectl = devicectl
         self.simctl = simctl
+        self.allowed = allowed
     }
+
+    public static func allowedFromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> [String]? {
+        guard let raw = env["APPLE_DEVICE_MCP_ALLOWED_DEVICES"] else { return nil }
+        let list = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return list.isEmpty ? nil : list
+    }
+
+    /// True when the device is on the allowed list (or there is no list).
+    public func isAllowed(_ d: DeviceInfo) -> Bool {
+        guard let allowed else { return true }
+        let keys = [d.name, d.identifier, d.udid ?? ""].map { $0.lowercased() }.filter { !$0.isEmpty }
+        return allowed.contains { keys.contains($0.lowercased()) }
+    }
+
+    /// True when a name or identifier a tool was given is on the allowed list (or there is none).
+    public func isAllowed(name: String) -> Bool {
+        guard let allowed else { return true }
+        let n = name.lowercased()
+        return allowed.contains { $0.lowercased() == n || n.contains($0.lowercased()) }
+    }
+
+    public var allowedDescription: String { (allowed ?? []).joined(separator: ", ") }
 
     /// Real devices Xcode pairs with, then booted simulators.
     public func devices(fresh: Bool = false) throws -> [DeviceInfo] {
@@ -98,6 +127,7 @@ public final class DeviceRouter {
         list += sims.filter { s in !list.contains { same($0, s) } }
         // Real devices first, then running simulators, then the rest.
         list = list.filter { !$0.isSimulator } + list.filter { $0.isSimulator && $0.isConnected } + list.filter { $0.isSimulator && !$0.isConnected }
+        list = list.filter(isAllowed)
         lock.lock(); cache = (Date(), list); lock.unlock()
         return list
     }

@@ -100,7 +100,9 @@ jobs:
         run: |
           ls -l dist
           for f in "apple-device-mcp-${{ steps.version.outputs.version }}.pkg" WebDriverAgentRunner-unsigned.zip \
-                   WebDriverAgentRunner-tvOS-unsigned.zip resign-wda.sh; do
+                   WebDriverAgentRunner-tvOS-unsigned.zip resign-wda.sh \
+                   "apple-device-tunnel-${{ steps.version.outputs.version }}-linux-amd64.tar.gz" \
+                   "apple-device-tunnel-${{ steps.version.outputs.version }}-linux-arm64.tar.gz"; do
             test -f "dist/$f" || { echo "::error::missing $f"; exit 1; }
           done
 

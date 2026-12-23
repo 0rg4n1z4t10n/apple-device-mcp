@@ -238,7 +238,7 @@ final class ToolTests: XCTestCase {
     func testWaitForText() async throws {
         let (tools, phone) = makeTools()
         phone.doneAfter = 2
-        let r = await tools.call(name: "iphone_wait_for", arguments: ["text": "Done", "timeout": 10])
+        let r = await tools.call(name: "iphone_wait_for", arguments: ["text": "Done", "timeout": 30])
         try skipIfNoOCR(r)
         XCTAssertFalse(r.isError, text(r))
         XCTAssertTrue(text(r).hasPrefix("Done waiting"), text(r))

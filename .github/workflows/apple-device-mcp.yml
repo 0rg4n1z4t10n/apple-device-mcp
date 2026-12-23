@@ -257,7 +257,7 @@ jobs:
   wda:
     if: ${{ inputs.mode != 'tests' && needs.wda-cache.outputs.missing != '[]' && needs.wda-cache.outputs.missing != '' }}
     needs: [wda-cache]
-    runs-on: macos-latest  # needs no Xcode 27; a second pool of Mac machines
+    runs-on: macos-26-intel  # needs neither Xcode 27 nor Apple silicon; GitHub's arm64 Macs are often short
     timeout-minutes: 60
     strategy:
       fail-fast: false

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -25,11 +26,14 @@ import (
 
 // Options say where the host is and how to prove who we are.
 type Options struct {
-	URL     string // wss://.../v1/tunnel, or a relay's wss://.../v1/connect/{hostID}
-	HostKey []byte // pinned host public key
-	KeyFile string // client key (key auth); empty for GitHub OIDC
-	GitHub  bool   // use the Actions job's OIDC token
-	Name    string // a label for the host's log
+	URL     string        // https://front-door, wss://.../v1/tunnel, a relay's wss://.../v1/connect/{hostID}, or github-variable:owner/repo/NAME
+	HostKey []byte        // pinned host public key
+	KeyFile string        // client key (key auth); empty for GitHub OIDC
+	GitHub  bool          // use the Actions job's OIDC token
+	Name    string        // a label for the host's log
+	Wait    time.Duration // how long to keep retrying the first connection (default 30s)
+	// HTTPClient dials the WebSocket; nil uses http.DefaultClient (which honors HTTPS_PROXY).
+	HTTPClient *http.Client
 }
 
 // FromEnv fills unset options from APPLE_DEVICE_TUNNEL_* variables.
@@ -62,6 +66,78 @@ func (o *Options) FromEnv() error {
 		return errors.New("no credentials: set --key-file (a key the host allows) or run in a GitHub Actions job with `permissions: id-token: write`")
 	}
 	return nil
+}
+
+// NormalizeURL accepts what front doors print (https://x.trycloudflare.com, https://mac.tailnet.ts.net)
+// as well as full wss:// addresses, and adds the tunnel path when it's missing.
+func NormalizeURL(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("bad host address %q", s)
+	}
+	switch u.Scheme {
+	case "https":
+		u.Scheme = "wss"
+	case "http":
+		u.Scheme = "ws"
+	case "wss", "ws":
+	default:
+		return "", fmt.Errorf("host address %q must be https://, wss://, http:// or ws://", s)
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = "/v1/tunnel"
+	}
+	return u.String(), nil
+}
+
+// ResolveURL turns "github-variable:owner/repo/NAME" into the variable's value (read with
+// GITHUB_TOKEN or GH_TOKEN, or the gh command line), so a client follows a quick tunnel's changing
+// address. Anything else is returned as is.
+func ResolveURL(ctx context.Context, s string) (string, error) {
+	ref, ok := strings.CutPrefix(s, "github-variable:")
+	if !ok {
+		return s, nil
+	}
+	parts := strings.Split(ref, "/")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("github-variable: needs owner/repo/NAME")
+	}
+	path := fmt.Sprintf("repos/%s/%s/actions/variables/%s", parts[0], parts[1], parts[2])
+	tok := os.Getenv("GITHUB_TOKEN")
+	if tok == "" {
+		tok = os.Getenv("GH_TOKEN")
+	}
+	var body []byte
+	if tok != "" {
+		api := os.Getenv("GITHUB_API_URL")
+		if api == "" {
+			api = "https://api.github.com"
+		}
+		req, _ := http.NewRequestWithContext(ctx, "GET", api+"/"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode != 200 {
+			return "", fmt.Errorf("reading %s: HTTP %d", ref, resp.StatusCode)
+		}
+	} else {
+		out, err := exec.CommandContext(ctx, "gh", "api", path).Output()
+		if err != nil {
+			return "", fmt.Errorf("reading %s needs GITHUB_TOKEN or the gh command line: %w", ref, err)
+		}
+		body = out
+	}
+	var v struct{ Value string }
+	if err := json.Unmarshal(body, &v); err != nil || v.Value == "" {
+		return "", fmt.Errorf("variable %s has no value", ref)
+	}
+	return v.Value, nil
 }
 
 // GitHubToken asks the Actions runtime for an OIDC token with the given audience.
@@ -131,11 +207,32 @@ func (c *Client) session(ctx context.Context) (*yamux.Session, error) {
 		}
 		static, hello.Auth, hello.Token = k, "github", tok
 	}
-	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	ws, _, err := websocket.Dial(dctx, c.opts.URL, nil)
+	raw0, err := ResolveURL(ctx, c.opts.URL)
 	if err != nil {
-		return nil, fmt.Errorf("could not reach the host at %s: %w", c.opts.URL, err)
+		return nil, err
+	}
+	target, err := NormalizeURL(raw0)
+	if err != nil {
+		return nil, err
+	}
+	// A fresh quick tunnel can take a few seconds to resolve; keep trying for Wait.
+	wait := c.opts.Wait
+	if wait == 0 {
+		wait = 30 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	var ws *websocket.Conn
+	for {
+		dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ws, _, err = websocket.Dial(dctx, target, &websocket.DialOptions{HTTPClient: c.opts.HTTPClient})
+		cancel()
+		if err == nil || ctx.Err() != nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not reach the host at %s: %w", target, err)
 	}
 	ws.SetReadLimit(1 << 20)
 	raw := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)

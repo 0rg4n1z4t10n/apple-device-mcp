@@ -5,7 +5,10 @@ description: >
   no secret is stored in the repository.
 inputs:
   url:
-    description: The host's address, e.g. wss://devices.example.com/v1/tunnel (a repository variable, not a secret)
+    description: >
+      The host's address as its front door prints it (https://devices.example.com,
+      https://NAME.trycloudflare.com, https://MAC.TAILNET.ts.net) or a wss:// address. Keep it in a
+      repository variable; with a quick tunnel the host updates that variable itself.
     required: true
   host-key:
     description: The host's public key, adtpub1:... (public; pins the host)

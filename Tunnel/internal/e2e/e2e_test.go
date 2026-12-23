@@ -17,6 +17,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -472,4 +474,19 @@ func TestRelay(t *testing.T) {
 	}
 	_ = strconv.Itoa
 	_ = fmt.Sprint
+}
+
+// TestThroughTLSFrontDoor reaches the host the way Cloudflare and Tailscale Funnel carry it: an
+// HTTPS reverse proxy that terminates TLS and forwards the WebSocket to the loopback listener.
+func TestThroughTLSFrontDoor(t *testing.T) {
+	e := setup(t)
+	target, _ := url.Parse("http" + strings.TrimSuffix(strings.TrimPrefix(e.url, "ws"), "/v1/tunnel"))
+	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
+	defer proxy.Close()
+	c := client.New(client.Options{URL: proxy.URL, HostKey: e.hostKey.Public, KeyFile: e.fullKey, HTTPClient: proxy.Client()})
+	defer c.Close()
+	raw, err := c.Devices(context.Background())
+	if err != nil || !strings.Contains(string(raw), "Test iPhone") {
+		t.Fatalf("through front door: %s %v", raw, err)
+	}
 }

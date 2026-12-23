@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/auth"
+	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/frontdoor"
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/keys"
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/paths"
 )
@@ -49,13 +50,15 @@ type StaticDevice struct {
 
 // Config is host.json.
 type Config struct {
-	Name          string         `json:"name"`
-	Listen        string         `json:"listen"`
-	Relay         string         `json:"relay,omitempty"`
-	MCPCommand    []string       `json:"mcp_command"`
-	UsbmuxdSocket string         `json:"usbmuxd_socket"`
-	Devicectl     []string       `json:"devicectl"`
-	Devices       []StaticDevice `json:"devices,omitempty"`
+	Name   string `json:"name"`
+	Listen string `json:"listen"`
+	Relay  string `json:"relay,omitempty"`
+	// FrontDoor gives the host a public address (Cloudflare named or quick tunnel, Tailscale Funnel).
+	FrontDoor     *frontdoor.Config `json:"front_door,omitempty"`
+	MCPCommand    []string          `json:"mcp_command"`
+	UsbmuxdSocket string            `json:"usbmuxd_socket"`
+	Devicectl     []string          `json:"devicectl"`
+	Devices       []StaticDevice    `json:"devices,omitempty"`
 	// MCPDeviceFilter says the MCP server enforces APPLE_DEVICE_MCP_ALLOWED_DEVICES (one name,
 	// identifier or UDID per line), so clients limited to some devices may use the mcp service.
 	MCPDeviceFilter bool     `json:"mcp_device_filter,omitempty"`
@@ -120,6 +123,11 @@ func SaveConfig(path string, c Config) error {
 
 // Validate checks the rules make sense.
 func (c Config) Validate() error {
+	if c.FrontDoor != nil {
+		if err := c.FrontDoor.Validate(); err != nil {
+			return fmt.Errorf("front_door: %w", err)
+		}
+	}
 	seen := map[string]bool{}
 	for _, cl := range c.Clients {
 		if cl.Name == "" {

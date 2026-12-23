@@ -7,17 +7,20 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/auth"
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/client"
+	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/frontdoor"
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/host"
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/keys"
 	"github.com/0rg4n1z4t10n/apple-device-mcp/Tunnel/internal/relay"
@@ -37,6 +40,10 @@ On the Mac (host):
   host revoke NAME                          remove a client rule
   host devices                              what the host can share right now
   host serve [--listen ADDR] [--relay WSS --relay-token T]
+  host front-door cloudflare-quick|cloudflare-named|tailscale-funnel|none [flags]
+                                            give the host a public address (see README)
+  host save-secret cloudflare-token|github-token   store a token from stdin in the tunnel folder
+  host status                               the public address and front door state
   host install-agent [serve flags]          run "host serve" at login (per-user LaunchAgent)
   host uninstall-agent                      stop it and remove it
   rule flags: --services mcp,devices,usbmux,tcp (default mcp,devices) --devices NAME,... (default *)
@@ -266,6 +273,59 @@ func hostCmd(ctx context.Context, args []string) error {
 		b, _ := json.MarshalIndent(inv.List(cfg), "", "  ")
 		fmt.Println(string(b))
 		return nil
+	case "front-door":
+		return frontDoorCmd(p, args)
+	case "status":
+		cfg, err := host.LoadConfig(p.Config())
+		if err != nil {
+			return err
+		}
+		k, err := keys.Load(p.Key())
+		if err != nil {
+			return err
+		}
+		printHost(p, k, cfg)
+		if cfg.FrontDoor == nil {
+			fmt.Println("front door:    none (only reachable at the listen address)")
+			return nil
+		}
+		st, err := frontdoor.LoadState(p.Dir)
+		if err != nil {
+			fmt.Printf("front door:    %s (not started yet; run host serve or install-agent)\n", cfg.FrontDoor.Kind)
+			return nil
+		}
+		fmt.Printf("front door:    %s, running %v since %s\n", st.Kind, st.Running, st.Since.Format("2006-01-02 15:04:05"))
+		if st.URL != "" {
+			fmt.Printf("public URL:    %s  (clients: APPLE_DEVICE_TUNNEL_URL=%s)\n", st.URL, st.URL)
+		}
+		if st.Published != "" {
+			fmt.Printf("published:     %s\n", st.Published)
+		}
+		if st.Error != "" {
+			fmt.Printf("last error:    %s\n", st.Error)
+		}
+		return nil
+	case "save-secret":
+		if len(args) != 1 || (args[0] != "cloudflare-token" && args[0] != "github-token") {
+			return fmt.Errorf("usage: host save-secret cloudflare-token|github-token  (reads the value from stdin)")
+		}
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+		if err != nil {
+			return err
+		}
+		v := strings.TrimSpace(string(b))
+		if v == "" {
+			return fmt.Errorf("nothing on stdin")
+		}
+		path := filepath.Join(p.Dir, args[0])
+		if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(v+"\n"), 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("Saved %s (readable only by you).\n", path)
+		return nil
 	case "install-agent":
 		exe, err := os.Executable()
 		if err != nil {
@@ -307,6 +367,17 @@ func hostCmd(ctx context.Context, args []string) error {
 		addr := *listen
 		if addr == "" {
 			addr = cfg.Listen
+		}
+		if cfg.FrontDoor != nil {
+			if addr == "" || addr == "off" {
+				return fmt.Errorf("a front door needs the host to listen on the loopback (listen in host.json)")
+			}
+			target := addr
+			if h, port, err := net.SplitHostPort(addr); err == nil && (h == "" || h == "0.0.0.0" || h == "::") {
+				target = "127.0.0.1:" + port
+			}
+			fd := &frontdoor.Runner{Config: *cfg.FrontDoor, Target: target, Dir: p.Dir, Log: logger}
+			go fd.Run(ctx)
 		}
 		if addr == "" || addr == "off" {
 			<-ctx.Done()
@@ -460,5 +531,45 @@ func relayCmd(ctx context.Context, args []string) error {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
+	return nil
+}
+
+func frontDoorCmd(p host.Paths, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: host front-door %s|none [flags]", strings.Join(frontdoor.Kinds, "|"))
+	}
+	kind, args := args[0], args[1:]
+	if kind == "none" {
+		return editConfig(p, func(cfg *host.Config) { cfg.FrontDoor = nil })
+	}
+	fs := flag.NewFlagSet("host front-door "+kind, flag.ExitOnError)
+	fd := frontdoor.Config{Kind: kind}
+	fs.StringVar(&fd.Command, "command", "", "path to cloudflared or tailscale")
+	fs.StringVar(&fd.Hostname, "hostname", "", "cloudflare-named: the public hostname")
+	useToken := fs.Bool("token", false, "cloudflare-named: use the token saved with `host save-secret cloudflare-token`")
+	fs.StringVar(&fd.Tunnel, "tunnel", "", "cloudflare-named: a locally made tunnel's name or id")
+	fs.StringVar(&fd.CredentialsFile, "credentials-file", "", "cloudflare-named: that tunnel's credentials JSON")
+	fs.IntVar(&fd.HTTPSPort, "https-port", 0, "tailscale-funnel: 443, 8443 or 10000")
+	ghVar := fs.String("publish-github-variable", "", "owner/repo/NAME: keep this Actions variable set to the address (token from `host save-secret github-token`)")
+	var pubCmd multi
+	fs.Var(&pubCmd, "publish-command", "a command run with APPLE_DEVICE_TUNNEL_PUBLIC_URL when the address changes (repeat for each argument)")
+	_ = fs.Parse(args)
+	if *useToken {
+		fd.TokenFile = filepath.Join(p.Dir, "cloudflare-token")
+	}
+	if *ghVar != "" || len(pubCmd) > 0 {
+		fd.Publish = &frontdoor.Publish{Command: pubCmd}
+		if *ghVar != "" {
+			fd.Publish.GitHubVariable = *ghVar
+			fd.Publish.GitHubTokenFile = filepath.Join(p.Dir, "github-token")
+		}
+	}
+	if err := fd.Validate(); err != nil {
+		return err
+	}
+	if err := editConfig(p, func(cfg *host.Config) { cfg.FrontDoor = &fd }); err != nil {
+		return err
+	}
+	fmt.Println("The front door starts with the next `host serve` (restart the service if it runs).")
 	return nil
 }

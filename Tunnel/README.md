@@ -51,22 +51,30 @@ iPhone,Living Room"` (default `*`), `--ports 8100,9100`.
 
 ### Front door (how remote machines reach the Mac)
 
-Pick one; the tunnel is encrypted end to end either way.
+The host listens on the loopback only; a front door that `host serve` starts and watches gives it a
+public address. Sessions stay encrypted end to end, so the front door sees only ciphertext.
 
-1. **Cloudflare Tunnel** (`cloudflared`, Cloudflare's own PKG): a named tunnel on a hostname of
-   yours, `cloudflared tunnel run` pointing at `http://127.0.0.1:7461`. Needs a Cloudflare account
-   and a domain on it. A quick tunnel (`cloudflared tunnel --url http://127.0.0.1:7461`) needs no
-   account but gets a new trycloudflare.com address on each start.
-2. **Tailscale Funnel**: `tailscale funnel 7461`; a stable `*.ts.net` address, Tailscale account.
-3. **The built-in relay** on any small server: `apple-device-tunnel relay --host-token T`, and on
-   the Mac `host serve --relay wss://relay.example --relay-token T`. Clients use
-   `wss://relay.example/v1/connect/HOSTID`.
-4. **Direct**: `--listen 0.0.0.0:7461` behind a port forward (plain ws; still end-to-end encrypted).
+| Front door | Address | Needs on the Mac | Set it up |
+|---|---|---|---|
+| `cloudflare-named` | `https://devices.example.com`, stable | Cloudflare's `cloudflared` PKG; a Cloudflare account with a domain; a tunnel made in the dashboard whose public hostname points at `http://127.0.0.1:7461` | `pbpaste \| apple-device-tunnel host save-secret cloudflare-token`, then `host front-door cloudflare-named --hostname devices.example.com --token` |
+| `cloudflare-quick` | `https://RANDOM.trycloudflare.com`, new on every start | `cloudflared` only, no account | `host front-door cloudflare-quick --publish-github-variable 0rg4n1z4t10n/apple-device-mcp/TUNNEL_URL` and a token for that variable (below) |
+| `tailscale-funnel` | `https://MAC.TAILNET.ts.net`, stable | Tailscale signed in, with Funnel allowed in the tailnet's policy | `host front-door tailscale-funnel` (`--https-port 443\|8443\|10000`) |
+
+`host status` shows the current address. When the address changes (every quick tunnel start),
+`--publish-github-variable owner/repo/NAME` sets that Actions variable so the next job uses the new
+address; it needs a fine-grained token limited to that repository with "Variables: read and write",
+saved with `host save-secret github-token`. `--publish-command CMD` runs a command of yours with
+`APPLE_DEVICE_TUNNEL_PUBLIC_URL` instead. A locally made named tunnel works too:
+`--tunnel NAME --credentials-file FILE` in place of `--token`. `host front-door none` turns it off.
+
+Without a front door: the built-in relay on any small server (`apple-device-tunnel relay
+--host-token T`, and `host serve --relay wss://relay.example --relay-token T`; clients use
+`wss://relay.example/v1/connect/HOSTID`), or `--listen 0.0.0.0:7461` behind a port forward.
 
 ## Remote machine (client)
 
 ```sh
-export APPLE_DEVICE_TUNNEL_URL=wss://devices.example.com/v1/tunnel
+export APPLE_DEVICE_TUNNEL_URL=https://devices.example.com   # or github-variable:0rg4n1z4t10n/apple-device-mcp/TUNNEL_URL
 export APPLE_DEVICE_TUNNEL_HOST_KEY=adtpub1:...
 export APPLE_DEVICE_TUNNEL_KEY_FILE="$XDG_DATA_HOME/apple-device-mcp/tunnel/client.key"
 apple-device-tunnel keygen --out "$APPLE_DEVICE_TUNNEL_KEY_FILE"   # once; give the printed key to the host

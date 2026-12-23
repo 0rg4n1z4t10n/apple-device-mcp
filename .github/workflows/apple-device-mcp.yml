@@ -183,7 +183,9 @@ jobs:
 
       - name: Boot a simulator
         id: sim
-        run: echo "udid=$(python3 Servers/AppleDevices/scripts/boot_simulator.py ${{ matrix.family }})" >> "$GITHUB_OUTPUT"
+        run: |
+          udid="$(python3 Servers/AppleDevices/scripts/boot_simulator.py ${{ matrix.family }})"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
       - name: Build the server
         working-directory: Servers/AppleDevices
@@ -229,7 +231,9 @@ jobs:
 
       - name: Boot an Apple TV simulator
         id: sim
-        run: echo "udid=$(python3 Servers/AppleDevices/scripts/boot_simulator.py AppleTV)" >> "$GITHUB_OUTPUT"
+        run: |
+          udid="$(python3 Servers/AppleDevices/scripts/boot_simulator.py AppleTV)"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
       - name: Build the server
         working-directory: Servers/AppleDevices

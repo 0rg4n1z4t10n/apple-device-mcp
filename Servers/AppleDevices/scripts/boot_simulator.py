@@ -34,11 +34,25 @@ devices = plain_first([d for d in data["devices"].get(rt["identifier"], []) if d
 if devices and not any(m in devices[0]["name"] for m in MULTI):
     udid = devices[0]["udid"]
 else:
-    types = plain_first([t for t in rt.get("supportedDeviceTypes", []) if t["name"].startswith(NAME)])
-    if not types:
-        print(f"no {NAME} device type for {rt['name']}", file=sys.stderr)
+    # Newer runtimes may not list supportedDeviceTypes, and may ship with no devices of a kind
+    # (Xcode 27's iOS 27.2 has no iPads), so fall back to every device type of that name,
+    # newest first, and keep the first one the runtime accepts.
+    listed = [t for t in rt.get("supportedDeviceTypes", []) if t["name"].startswith(NAME)]
+    every = [t for t in reversed(data.get("devicetypes", [])) if t["name"].startswith(NAME)]
+    types = plain_first(listed or every)
+    udid = None
+    errors = []
+    for t in types:
+        r = subprocess.run(["xcrun", "simctl", "create", f"{t['name']} e2e", t["identifier"], rt["identifier"]],
+                           capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            udid = r.stdout.strip()
+            break
+        errors.append(f"{t['name']}: {r.stderr.strip()[:120]}")
+    if not udid:
+        print(f"no {NAME} device type works with {rt['name']}", file=sys.stderr)
+        print("\n".join(errors[:8]), file=sys.stderr)
         sys.exit(2)
-    udid = simctl("create", f"{types[0]['name']} e2e", types[0]["identifier"], rt["identifier"]).strip()
 subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True)
 subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)
 print(f"{rt['name']}: {udid}", file=sys.stderr)

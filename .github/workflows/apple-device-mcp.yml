@@ -146,7 +146,7 @@ jobs:
   build:
     if: ${{ inputs.mode != 'tests' && needs.changes.outputs.server == 'true' }}
     needs: [version, changes, appletv, tunnel]
-    runs-on: xcode-27
+    runs-on: macos-26-intel  # builds both slices; GitHub's Xcode 27 Macs often never pick the job up
     timeout-minutes: 45
     defaults:
       run:

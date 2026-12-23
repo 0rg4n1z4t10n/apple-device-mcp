@@ -157,7 +157,7 @@ class DevTools:
                 "build": props.get("BuildVersion"),
                 "name": props.get("DeviceName") or props.get("Name"),
             }
-        if not out["pymobiledevice3_pairings"] and self.mode != "native":
+        if not out["pymobiledevice3_pairings"] and self.mode != "native" and self._mode_used is None:
             out["hint"] = SETUP_HINT
         return out
 
@@ -567,7 +567,14 @@ class DevTools:
         return report
 
     def has_setup(self) -> bool:
-        return bool(_remote_pairings()) or self.mode == "native"
+        if self.mode == "native" or self._mode_used is not None:
+            return True
+        if self.mode == "auto" and IS_DARWIN:
+            return True
+        try:
+            return bool(_remote_pairings())
+        except Exception:  # noqa: BLE001
+            return False
 
     async def record(self, seconds: float, path: Path, codec: str = "hevc") -> dict[str, Any]:
         from pymobiledevice3.remote.core_device.screen_capture_service import ScreenCaptureService

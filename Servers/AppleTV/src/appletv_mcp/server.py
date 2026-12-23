@@ -180,14 +180,21 @@ async def status(device: Optional[str] = None) -> dict[str, Any]:
 async def now_playing(device: Optional[str] = None, include_artwork: bool = False) -> list[Any]:
     """Now-playing metadata (title, app, position, state). Optionally include the artwork image."""
     atv = await remote.connect(device)
-    playing = await atv.metadata.playing()
-    data = playing_summary(playing)
-    app = atv.metadata.app
-    if app:
-        data["app"] = {"name": app.name, "bundle_id": app.identifier}
+    try:
+        data = playing_summary(await atv.metadata.playing())
+    except pyatv_exceptions.NotSupportedError as e:
+        data = {"state": "unknown", "unavailable": f"The Apple TV gave no now-playing details ({e}); nothing may be playing."}
+    try:
+        app = atv.metadata.app
+    except pyatv_exceptions.NotSupportedError:
+        app = None
+    data["app"] = {"name": app.name, "bundle_id": app.identifier} if app else None
     result: list[Any] = [data]
-    if include_artwork:
-        art = await atv.metadata.artwork(width=512)
+    if include_artwork and "unavailable" not in data:
+        try:
+            art = await atv.metadata.artwork(width=512)
+        except pyatv_exceptions.NotSupportedError:
+            art = None
         if art and art.bytes:
             fmt = "png" if "png" in (art.mimetype or "") else "jpeg"
             result.append(Image(data=art.bytes, format=fmt))
@@ -511,8 +518,37 @@ async def play_media(source: str, position: float = 0.0, device: Optional[str] =
 
 
 @tool()
+async def stream_audio(source: str, device: Optional[str] = None) -> str:
+    """Stream an audio file to a HomePod, HomePod mini, Apple TV or other AirPlay speaker: a file on
+    this Mac or an http(s) URL, sent from here over AirPlay audio (RAOP). Returns once it has
+    started; it plays until it ends or stop_media. Pass the speaker's name as device (discover
+    lists them)."""
+    path = os.path.expanduser(source)
+    if not source.lower().startswith(("http://", "https://")):
+        if not os.path.isfile(path):
+            raise ValueError(f"{source} is neither an http(s) URL nor a file on this Mac.")
+        source = path
+    atv = await remote.connect(device)
+    key = device or "default"
+    old = _playing.pop(key, None)
+    if old and not old.done():
+        old.cancel()
+    task = asyncio.create_task(atv.stream.stream_file(source))
+    _playing[key] = task
+    done, _ = await asyncio.wait({task}, timeout=8)
+    if done:
+        exc = task.exception()
+        if exc is not None:
+            if "auth" in str(exc).lower() or isinstance(exc, pyatv_exceptions.AuthenticationError):
+                raise ToolError(f"The speaker turned AirPlay down ({exc}). Pair it with pair_start (protocol raop or airplay) and pair_finish.")
+            raise ToolError(f"The speaker didn't play {source}: {type(exc).__name__}: {exc}")
+        return f"Played {source} to the end."
+    return f"Streaming {source}. Use stop_media to stop it."
+
+
+@tool()
 async def stop_media(device: Optional[str] = None) -> str:
-    """Stop what play_media started on the Apple TV."""
+    """Stop what play_media or stream_audio started."""
     key = device or "default"
     task = _playing.pop(key, None)
     stopped = False

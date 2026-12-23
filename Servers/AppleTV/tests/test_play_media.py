@@ -19,3 +19,9 @@ async def test_play_media_refuses_what_it_cannot_play(tmp_path):
     fn = getattr(server.play_media, "fn", server.play_media)
     with pytest.raises(Exception, match="neither an http"):
         await fn(str(tmp_path / "missing.mp4"))
+
+
+async def test_stream_audio_refuses_a_missing_file(tmp_path):
+    fn = getattr(server.stream_audio, "fn", server.stream_audio)
+    with pytest.raises(Exception, match="neither an http"):
+        await fn(str(tmp_path / "missing.m4a"))

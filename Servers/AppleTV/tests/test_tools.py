@@ -79,7 +79,7 @@ async def test_tool_list_is_complete():
     for expected in ["discover", "pair_start", "pair_finish", "status", "press", "press_sequence", "swipe",
                      "type_text", "read_text", "list_apps", "open_app", "now_playing", "playback", "power",
                      "volume", "screenshot", "watch_screen", "record_screen", "developer_pair_start",
-                     "developer_pair_finish", "developer_status", "mount_developer_image"]:
+                     "developer_pair_finish", "developer_status", "mount_developer_image", "stream_audio"]:
         assert expected in names
 
 

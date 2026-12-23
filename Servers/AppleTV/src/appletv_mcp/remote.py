@@ -295,7 +295,7 @@ class RemoteManager:
                     if len(loose) == 1:
                         found = loose
             if not found:
-                raise RemoteError(f"No Apple TV named or identified as '{query}' was found on the network.")
+                raise RemoteError(f"No Apple TV, HomePod or AirPlay speaker named or identified as '{query}' was found on the network.")
             return found[0]
         if not candidates:
             candidates = await self.scan()

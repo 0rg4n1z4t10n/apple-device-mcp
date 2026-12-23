@@ -357,6 +357,11 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
         let after = devicectl.isLocked(device: d)
         if locked {
             if after == true { return "Locked \(d.name)." }
+            // With "Require Passcode" set to a delay the phone still reports unlocked for a
+            // while after locking; a black screen says the press did lock it.
+            if let shot = try? await capture(), Thumbnail(shot.image)?.isMostlyBlack == true {
+                return "Locked \(d.name) (its screen is off)."
+            }
             if after == false {
                 // Too short to register: one slightly longer press, still well short of Siri.
                 try await click(.sideLonger)

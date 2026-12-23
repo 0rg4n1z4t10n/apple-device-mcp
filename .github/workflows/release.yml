@@ -137,7 +137,9 @@ jobs:
         run: |
           cd dist
           shasum -a 256 * > SHA256SUMS.txt
-          cat > ../notes.md <<NOTES
+          # This version's own notes (release-notes/VERSION.md), when there are some.
+          if [ -f "../release-notes/${V}.md" ]; then cp "../release-notes/${V}.md" ../notes.md; else : > ../notes.md; fi
+          cat >> ../notes.md <<NOTES
           Built and tested on GitHub's macOS runners from ${GITHUB_SHA}.
 
           **One server for every Apple device:** install \`apple-device-mcp-${V}.pkg\`, then run

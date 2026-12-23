@@ -1,9 +1,6 @@
 package client
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
@@ -24,22 +21,18 @@ func TestNormalizeURL(t *testing.T) {
 	}
 }
 
-func TestResolveGitHubVariable(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/o/r/actions/variables/TUNNEL_URL" || r.Header.Get("Authorization") != "Bearer t" {
-			http.Error(w, "no", 404)
-			return
-		}
-		_, _ = w.Write([]byte(`{"name":"TUNNEL_URL","value":"https://a-b.trycloudflare.com"}`))
-	}))
-	defer srv.Close()
-	t.Setenv("GITHUB_API_URL", srv.URL)
-	t.Setenv("GITHUB_TOKEN", "t")
-	got, err := ResolveURL(context.Background(), "github-variable:o/r/TUNNEL_URL")
-	if err != nil || got != "https://a-b.trycloudflare.com" {
-		t.Fatalf("%s %v", got, err)
+// A GitHub Actions runner doesn't switch a client to OIDC by itself: keys are the default.
+func TestKeysAreTheDefault(t *testing.T) {
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.invalid/token")
+	t.Setenv("APPLE_DEVICE_TUNNEL_KEY_FILE", "")
+	t.Setenv("APPLE_DEVICE_TUNNEL_AUTH", "")
+	o := Options{URL: "https://x.trycloudflare.com", HostKey: make([]byte, 32)}
+	if err := o.FromEnv(); err == nil || o.GitHub {
+		t.Fatalf("OIDC was assumed: %v %+v", err, o)
 	}
-	if got, _ := ResolveURL(context.Background(), "wss://x"); got != "wss://x" {
-		t.Fatal(got)
+	t.Setenv("APPLE_DEVICE_TUNNEL_AUTH", "github-oidc")
+	o = Options{URL: "https://x.trycloudflare.com", HostKey: make([]byte, 32)}
+	if err := o.FromEnv(); err != nil || !o.GitHub {
+		t.Fatalf("asked for OIDC: %v %+v", err, o)
 	}
 }

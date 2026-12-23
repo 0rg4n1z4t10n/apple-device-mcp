@@ -2,15 +2,11 @@ package frontdoor
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -23,46 +19,6 @@ func script(t *testing.T, dir, name, body string) string {
 	return p
 }
 
-type fakeGitHub struct {
-	mu   sync.Mutex
-	vars map[string]string
-	auth []string
-	srv  *httptest.Server
-}
-
-func newGitHub(t *testing.T) *fakeGitHub {
-	g := &fakeGitHub{vars: map[string]string{}}
-	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		g.auth = append(g.auth, r.Header.Get("Authorization"))
-		var b struct{ Name, Value string }
-		_ = json.NewDecoder(r.Body).Decode(&b)
-		switch {
-		case r.Method == "PATCH" && strings.HasSuffix(r.URL.Path, "/actions/variables/TUNNEL_URL"):
-			if _, ok := g.vars[b.Name]; !ok {
-				http.Error(w, "{}", 404)
-				return
-			}
-			g.vars[b.Name] = b.Value
-			w.WriteHeader(204)
-		case r.Method == "POST" && r.URL.Path == "/repos/o/r/actions/variables":
-			g.vars[b.Name] = b.Value
-			w.WriteHeader(201)
-		default:
-			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, 400)
-		}
-	}))
-	t.Cleanup(g.srv.Close)
-	return g
-}
-
-func (g *fakeGitHub) get(name string) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.vars[name]
-}
-
 func waitFor(t *testing.T, what string, f func() bool) {
 	for i := 0; i < 200; i++ {
 		if f() {
@@ -73,10 +29,8 @@ func waitFor(t *testing.T, what string, f func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func TestQuickTunnelFindsAndRepublishesAddress(t *testing.T) {
+func TestQuickTunnelFindsAndReportsNewAddress(t *testing.T) {
 	dir := t.TempDir()
-	gh := newGitHub(t)
-	_ = os.WriteFile(filepath.Join(dir, "gh-token"), []byte("tok123\n"), 0o600)
 	// Like cloudflared: the address is in a box on stderr; each start gets a new one; it exits.
 	counter := filepath.Join(dir, "n")
 	bin := script(t, dir, "cloudflared", `echo "$@" > `+dir+`/args
@@ -85,14 +39,10 @@ echo "INF Requesting new quick Tunnel on trycloudflare.com..." >&2
 echo "INF |  https://word-word-$n.trycloudflare.com  |" >&2
 sleep 1
 `)
-	var mu sync.Mutex
-	var seen []string
+	hook := script(t, dir, "hook", `echo "$APPLE_DEVICE_TUNNEL_PUBLIC_URL" >> `+dir+`/hook-out`)
 	r := &Runner{
-		Config: Config{Kind: CloudflareQuick, Command: bin, Publish: &Publish{
-			GitHubVariable: "o/r/TUNNEL_URL", GitHubTokenFile: filepath.Join(dir, "gh-token"), GitHubAPI: gh.srv.URL,
-		}},
+		Config: Config{Kind: CloudflareQuick, Command: bin, Publish: &Publish{Command: []string{hook}}},
 		Target: "127.0.0.1:7461", Dir: dir, Log: log.New(io.Discard, "", 0),
-		OnURL: func(u string) { mu.Lock(); seen = append(seen, u); mu.Unlock() },
 	}
 	if err := r.Config.Validate(); err != nil {
 		t.Fatal(err)
@@ -100,18 +50,18 @@ sleep 1
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go r.Run(ctx)
-	waitFor(t, "first address", func() bool { return gh.get("TUNNEL_URL") == "https://word-word-1.trycloudflare.com" })
-	waitFor(t, "address after restart", func() bool { return gh.get("TUNNEL_URL") == "https://word-word-2.trycloudflare.com" })
-	args, _ := os.ReadFile(filepath.Join(dir, "args"))
-	if !strings.Contains(string(args), "--url http://127.0.0.1:7461") || !strings.Contains(string(args), "--no-autoupdate") {
-		t.Fatalf("cloudflared args = %s", args)
+	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
+	waitFor(t, "first address", func() bool { return read("public-url") == "https://word-word-1.trycloudflare.com\n" })
+	waitFor(t, "address after restart", func() bool { return read("public-url") == "https://word-word-2.trycloudflare.com\n" })
+	waitFor(t, "hook for both", func() bool {
+		return strings.Contains(read("hook-out"), "word-word-1") && strings.Contains(read("hook-out"), "word-word-2")
+	})
+	if a := read("args"); !strings.Contains(a, "--url http://127.0.0.1:7461") || !strings.Contains(a, "--no-autoupdate") {
+		t.Fatalf("cloudflared args = %s", a)
 	}
 	st, err := LoadState(dir)
 	if err != nil || !strings.HasSuffix(st.Published, ".trycloudflare.com") {
 		t.Fatalf("state = %+v %v", st, err)
-	}
-	if gh.auth[0] != "Bearer tok123" {
-		t.Fatalf("auth = %v", gh.auth)
 	}
 }
 
@@ -164,7 +114,7 @@ func TestValidate(t *testing.T) {
 		{Kind: CloudflareNamed},
 		{Kind: CloudflareNamed, Hostname: "h"},
 		{Kind: TailscaleFunnel, HTTPSPort: 80},
-		{Kind: CloudflareQuick, Publish: &Publish{GitHubVariable: "o/r"}},
+		{Kind: CloudflareQuick, Publish: &Publish{}},
 	}
 	for _, c := range bad {
 		if c.Validate() == nil {

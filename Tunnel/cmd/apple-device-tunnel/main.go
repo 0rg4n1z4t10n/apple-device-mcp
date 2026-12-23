@@ -36,14 +36,16 @@ On the Mac (host):
   host show                                 the host key, audience and client rules
   host allow-key NAME PUBKEY [rule flags]   let a client key in (from "keygen" on the client)
   host allow-github NAME OWNER/REPO [--ref P]... [--event E]... [--workflow P]... [rule flags]
-                                            let that repository's Actions jobs in (OIDC)
+                                            optional: let that repository's Actions jobs in by
+                                            their OIDC token instead of a key
   host revoke NAME                          remove a client rule
   host devices                              what the host can share right now
   host serve [--listen ADDR] [--relay WSS --relay-token T]
   host front-door cloudflare-quick|cloudflare-named|tailscale-funnel|none [flags]
                                             give the host a public address (see README)
-  host save-secret cloudflare-token|github-token   store a token from stdin in the tunnel folder
+  host save-secret cloudflare-token         store a named tunnel's token from stdin
   host status                               the public address and front door state
+                                            (the address alone is also in tunnel/public-url)
   host install-agent [serve flags]          run "host serve" at login (per-user LaunchAgent)
   host uninstall-agent                      stop it and remove it
   rule flags: --services mcp,devices,usbmux,tcp (default mcp,devices) --devices NAME,... (default *)
@@ -51,7 +53,9 @@ On the Mac (host):
 
 On a remote machine (client); --url, --host-key, --key-file also come from
 APPLE_DEVICE_TUNNEL_URL, APPLE_DEVICE_TUNNEL_HOST_KEY, APPLE_DEVICE_TUNNEL_KEY_FILE.
-In a GitHub Actions job with "permissions: id-token: write" no key file is needed.
+Clients prove who they are with a key the host allows. Optionally, a GitHub Actions job can use
+its OIDC token instead (--github-oidc, or APPLE_DEVICE_TUNNEL_AUTH=github-oidc), if the host has
+an allow-github rule.
   keygen [--out FILE]                       make a client key; prints the public key for the host
   devices                                   the devices this client may use (JSON)
   mcp                                       stdio MCP server that is the Mac's apple-device-mcp:
@@ -298,16 +302,14 @@ func hostCmd(ctx context.Context, args []string) error {
 		if st.URL != "" {
 			fmt.Printf("public URL:    %s  (clients: APPLE_DEVICE_TUNNEL_URL=%s)\n", st.URL, st.URL)
 		}
-		if st.Published != "" {
-			fmt.Printf("published:     %s\n", st.Published)
-		}
+		fmt.Printf("address file:  %s\n", frontdoor.URLPath(p.Dir))
 		if st.Error != "" {
 			fmt.Printf("last error:    %s\n", st.Error)
 		}
 		return nil
 	case "save-secret":
-		if len(args) != 1 || (args[0] != "cloudflare-token" && args[0] != "github-token") {
-			return fmt.Errorf("usage: host save-secret cloudflare-token|github-token  (reads the value from stdin)")
+		if len(args) != 1 || args[0] != "cloudflare-token" {
+			return fmt.Errorf("usage: host save-secret cloudflare-token  (reads the value from stdin)")
 		}
 		b, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
 		if err != nil {
@@ -433,7 +435,7 @@ func clientCmd(ctx context.Context, sub string, args []string) error {
 	fs.StringVar(&o.URL, "url", "", "host address (wss://...)")
 	hostKey := fs.String("host-key", "", "the host's public key (adtpub1:...)")
 	fs.StringVar(&o.KeyFile, "key-file", "", "this client's key file")
-	fs.BoolVar(&o.GitHub, "github-oidc", false, "authenticate with the Actions job's OIDC token")
+	fs.BoolVar(&o.GitHub, "github-oidc", false, "optional: authenticate with a GitHub Actions job's OIDC token instead of a key")
 	listen := fs.String("listen", "unix:/tmp/apple-device-tunnel-usbmuxd.sock", "usbmux: local listen address")
 	var forwards multi
 	fs.Var(&forwards, "L", "forward: [BIND:]LOCALPORT:DEVICE:PORT (repeatable)")
@@ -550,19 +552,14 @@ func frontDoorCmd(p host.Paths, args []string) error {
 	fs.StringVar(&fd.Tunnel, "tunnel", "", "cloudflare-named: a locally made tunnel's name or id")
 	fs.StringVar(&fd.CredentialsFile, "credentials-file", "", "cloudflare-named: that tunnel's credentials JSON")
 	fs.IntVar(&fd.HTTPSPort, "https-port", 0, "tailscale-funnel: 443, 8443 or 10000")
-	ghVar := fs.String("publish-github-variable", "", "owner/repo/NAME: keep this Actions variable set to the address (token from `host save-secret github-token`)")
-	var pubCmd multi
-	fs.Var(&pubCmd, "publish-command", "a command run with APPLE_DEVICE_TUNNEL_PUBLIC_URL when the address changes (repeat for each argument)")
+	var onChange multi
+	fs.Var(&onChange, "on-change", "a command of yours run with APPLE_DEVICE_TUNNEL_PUBLIC_URL when the address changes (repeat for each argument)")
 	_ = fs.Parse(args)
 	if *useToken {
 		fd.TokenFile = filepath.Join(p.Dir, "cloudflare-token")
 	}
-	if *ghVar != "" || len(pubCmd) > 0 {
-		fd.Publish = &frontdoor.Publish{Command: pubCmd}
-		if *ghVar != "" {
-			fd.Publish.GitHubVariable = *ghVar
-			fd.Publish.GitHubTokenFile = filepath.Join(p.Dir, "github-token")
-		}
+	if len(onChange) > 0 {
+		fd.Publish = &frontdoor.Publish{Command: onChange}
 	}
 	if err := fd.Validate(); err != nil {
 		return err

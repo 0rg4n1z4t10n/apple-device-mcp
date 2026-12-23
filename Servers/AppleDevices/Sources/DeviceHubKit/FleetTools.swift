@@ -110,14 +110,15 @@ public final class FleetTools: ToolProvider {
             t.name = short
             t.inputSchema = withDevice(d.inputSchema)
             let general = d.description.replacingOccurrences(of: "the iPhone's", with: "the device's")
-                .replacingOccurrences(of: "the iPhone", with: "the device").replacingOccurrences(of: "iphone_", with: "")
+                .replacingOccurrences(of: "the iPhone", with: "the device")
+            let generalNamed = Self.renameTools(general)
             if short == "press_button" {
                 t.description = "Presses a hardware button. iPhone/iPad: home, volume_up, volume_down. Apple TV: any Siri Remote button (see remote). Others: use hid_button."
                 t.inputSchema = withDevice(IPhoneTools.schema(["button": ["type": "string", "description": "Button name."]], required: ["button"]))
             } else if anyPlatform.contains(short) {
-                t.description = general
+                t.description = generalNamed
             } else {
-                t.description = general + " (iPhone and iPad.)"
+                t.description = generalNamed + " (iPhone and iPad.)"
             }
             return t
         }
@@ -144,7 +145,7 @@ public final class FleetTools: ToolProvider {
                                                         "include_capture": .object(["type": "boolean", "description": "Also list QuickTime-style capture screens (takes a few seconds the first time). Default true."])]),
                        readOnly: true),
         ToolDefinition(name: "device_details", title: "Device details",
-                       description: "Everything devicectl reports about one device: hardware, OS, connection, Developer Mode, and the CoreDevice (Device Hub) features it offers. kind picks another devicectl info report: details (default), lockState, displays, ddiServices, apps, processes, files, appearance, audio, standby, voiceover, mountpoint.",
+                       description: "Everything devicectl reports about one device: hardware, OS, connection, Developer Mode, and the CoreDevice (Device Hub) features it offers. kind picks another devicectl info report: details (default), lockState, displays, ddiServices, apps, processes, files, appearance, audio, standby, voiceover, or any other report this Xcode's devicectl lists. Long reports are cut at 40,000 characters.",
                        inputSchema: schema(["kind": s("devicectl `device info` report. Default details."),
                                             "extra_args": ["type": "array", "items": ["type": "string"], "description": "More devicectl arguments, for example [\"--domain-type\", \"appDataContainer\"] for files."]]),
                        readOnly: true),
@@ -166,7 +167,7 @@ public final class FleetTools: ToolProvider {
                        inputSchema: IPhoneTools.schema(["args": ["type": "array", "items": ["type": "string"], "description": "Command path; empty for the top level."]]),
                        readOnly: true),
         ToolDefinition(name: "coredevice_action", title: "CoreDevice action",
-                       description: "Sends one CoreDevice action to the device through Xcode's CoreDeviceService, the layer under devicectl and Device Hub, and returns its output as JSON. For example the actions devicectl sends (devicectl --verbose shows them) or any action a device_details feature names. JSON maps to XPC; use {\"$uint64\":n}, {\"$data\":\"base64\"}, {\"$uuid\":\"...\"} for other types.",
+                       description: "Sends one CoreDevice action to the device through Xcode's CoreDeviceService, the layer under devicectl and Device Hub, and returns its output as JSON. For example the actions devicectl sends (devicectl --verbose shows them). A feature id from device_details isn't always an action; for common ones (getlockstate, listprocesses, listapps, getdisplayinfo) this falls back to devicectl. JSON maps to XPC; use {\"$uint64\":n}, {\"$data\":\"base64\"}, {\"$uuid\":\"...\"} for other types.",
                        inputSchema: schema(["action": s("Action identifier."), "input": ["type": "object", "description": "The action's input dictionary."],
                                             "timeout": n("Seconds, default 60.")], required: ["action"])),
         ToolDefinition(name: "coredevice_feature", title: "CoreDevice feature service",
@@ -252,9 +253,29 @@ public final class FleetTools: ToolProvider {
             case "devicectl_help": return try devicectlHelp(args)
             case "coredevice_action":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
-                let out = try CoreDeviceRequests.action(try args.requireString("action"), deviceIdentifier: d.identifier,
-                                                        input: arguments["input"] ?? [:], timeout: min(try args.double("timeout") ?? 60, 600))
-                return .text(out.jsonString(pretty: true))
+                let action = try args.requireString("action")
+                do {
+                    let out = try CoreDeviceRequests.action(action, deviceIdentifier: d.identifier,
+                                                            input: arguments["input"] ?? [:], timeout: min(try args.double("timeout") ?? 60, 600))
+                    return .text(out.jsonString(pretty: true))
+                } catch {
+                    // A feature id (from device_details) isn't always an action CoreDeviceService
+                    // runs itself; devicectl reaches the common ones.
+                    if let hit = Self.devicectlForFeature(action) {
+                        let cmd = hit.0
+                        if let kind = hit.1 {
+                            let r = try devicectl.runAny(["device", "info", kind, "--device", d.identifier], timeout: 120, json: true)
+                            if let result = r.json?["result"] {
+                                let o: JSONValue = ["device": .string(d.name), "via": .string("devicectl device info \(kind)"),
+                                                    "note": .string("CoreDeviceService didn't run \(action) directly (\(String(describing: error).prefix(200))), so this comes from devicectl."),
+                                                    "result": result]
+                                return .text(Self.capped(o.jsonString(pretty: true), hint: "Narrow it with device_details extra_args."))
+                            }
+                        }
+                        throw ToolError("CoreDeviceService didn't run \(action): \(error). Feature ids aren't always actions; devicectl does this one: \(cmd).")
+                    }
+                    throw ToolError("\(error) Feature ids from device_details aren't always action ids; devicectl --verbose shows the actions it sends, and coredevice_feature talks to a feature's service directly.")
+                }
             case "coredevice_feature":
                 let d = try router.resolve(try args.string("device") ?? baseConfig.defaultDevice)
                 guard let message = arguments["message"], case .object = message else { throw ToolError("message must be an object.") }
@@ -285,13 +306,31 @@ public final class FleetTools: ToolProvider {
                 return .text(unpair ? "Unpaired \(d.name)." : "Paired \(d.name) with this Mac.")
             default:
                 guard let iphoneName = Self.shortToIPhone[name] else { return .error("Unknown tool \(name).") }
-                return try await touchOrRouted(short: name, iphoneName: iphoneName, args: args, arguments: arguments)
+                return Self.withToolNames(try await touchOrRouted(short: name, iphoneName: iphoneName, args: args, arguments: arguments))
             }
         } catch let e as ToolError {
             return .error(e.message)
         } catch {
             return .error(String(describing: error))
         }
+    }
+
+    /// The iPhone tool set names its tools iphone_*; here they have their short names, so
+    /// messages that mention a tool use the name this server offers.
+    static let renamePairs: [(String, String)] = renamed.sorted { $0.key.count > $1.key.count }.map { ($0.key, $0.value) }
+    static func renameTools(_ t: String) -> String {
+        guard t.contains("iphone_") else { return t }
+        var u = t
+        for (long, short) in renamePairs { u = u.replacingOccurrences(of: long, with: short) }
+        return u
+    }
+    static func withToolNames(_ r: ToolResult) -> ToolResult {
+        var out = r
+        out.content = r.content.map { c in
+            guard case .text(let t) = c else { return c }
+            return .text(renameTools(t))
+        }
+        return out
     }
 
     // MARK: Per-device touch tools
@@ -713,15 +752,20 @@ public final class FleetTools: ToolProvider {
         return .text("Recorded \(Int(seconds)) s of \(d.name)'s screen to \(path) (\(size / 1024) KB).")
     }
 
-    private var captureSubs: [String]?
+    private var helpSubs: [String: [String]] = [:]
 
     /// The subcommands of `devicectl device capture` in this Xcode, read from its help.
-    func captureSubcommands() -> [String] {
+    func captureSubcommands() -> [String] { subcommands(["device", "capture"]) }
+
+    /// The subcommands `devicectl <path> --help` lists, read once per path: devicectl's commands
+    /// change between Xcode versions.
+    func subcommands(_ path: [String]) -> [String] {
+        let key = path.joined(separator: " ")
         lock.lock()
-        if let captureSubs { lock.unlock(); return captureSubs }
+        if let cached = helpSubs[key] { lock.unlock(); return cached }
         lock.unlock()
         var subs: [String] = []
-        if let r = try? devicectl.runAny(["device", "capture", "--help"], timeout: 30, json: false) {
+        if let r = try? devicectl.runAny(path + ["--help"], timeout: 30, json: false) {
             var inSubs = false
             for line in (r.stdout + "\n" + r.stderr).components(separatedBy: "\n") {
                 if line.uppercased().hasPrefix("SUBCOMMANDS") { inSubs = true; continue }
@@ -732,7 +776,7 @@ public final class FleetTools: ToolProvider {
                 else if !line.hasPrefix(" ") { break }
             }
         }
-        lock.lock(); captureSubs = subs; lock.unlock()
+        lock.lock(); helpSubs[key] = subs; lock.unlock()
         return subs
     }
 
@@ -820,7 +864,18 @@ public final class FleetTools: ToolProvider {
 
     static func isMainDisplay(_ j: JSONValue) -> Bool {
         let text = j.jsonString().lowercased()
+        if text.contains("carplay") || text.contains("external") { return false }
+        // The phone's own panel: devicectl calls it "LCD" on iPhones.
         return text.contains("\"ismain\":true") || text.contains("\"main\"") || text.contains("builtin") || text.contains("built-in")
+            || text.contains("\"lcd\"") || text.contains("\"lcd ") || displayID(j)?.lowercased() == "lcd"
+    }
+
+    /// The CarPlay display to use: one that says CarPlay, else any but the phone's own. With a
+    /// single display there is none, since that one is the phone's.
+    static func carPlayDisplay(_ list: [JSONValue]) -> String? {
+        guard list.count > 1 else { return nil }
+        if let c = list.first(where: { $0.jsonString().lowercased().contains("carplay") }) { return displayID(c) }
+        return list.first(where: { !isMainDisplay($0) }).flatMap(displayID)
     }
 
     /// The option name a devicectl command takes for a display, read from its help.
@@ -840,9 +895,9 @@ public final class FleetTools: ToolProvider {
         if action == "displays" {
             return .text(JSONValue.object(["device": .string(d.name), "displays": .array(list)]).jsonString(pretty: true))
         }
-        let chosen = try args.string("display") ?? list.first(where: { !Self.isMainDisplay($0) }).flatMap(Self.displayID)
+        let chosen = try args.string("display") ?? Self.carPlayDisplay(list)
         guard let display = chosen else {
-            throw ToolError("\(d.name) shows no display besides its own. Connect it to CarPlay (USB) and try again; displays: \(JSONValue.array(list).jsonString())")
+            throw ToolError("\(d.name) has no CarPlay display right now: it shows only its own screen. Connect it to a CarPlay car or head unit (USB or wireless) and try again. Displays devicectl lists: \(JSONValue.array(list).jsonString())")
         }
         switch action {
         case "screenshot":
@@ -1002,6 +1057,10 @@ public final class FleetTools: ToolProvider {
                                            "result": try requireSimctl().details(d.identifier), "routes": try routeReport(d)["routes"] ?? .null]).jsonString(pretty: true))
         }
         let kind = try args.string("kind") ?? "details"
+        let kinds = subcommands(["device", "info"])
+        if !kinds.isEmpty, !kinds.contains(kind) {
+            throw ToolError("This Xcode's devicectl has no 'device info \(kind)'. It offers: \(kinds.joined(separator: ", ")).")
+        }
         let extra = (args.raw["extra_args"]?.arrayValue ?? []).compactMap(\.stringValue)
         let r = try devicectl.runAny(["device", "info", kind, "--device", d.identifier] + extra, timeout: 120, json: true)
         if r.status != 0, r.json?["result"] == nil {
@@ -1012,7 +1071,33 @@ public final class FleetTools: ToolProvider {
             o["features"] = .array(d.capabilities.map { .string($0) })
             o["routes"] = try routeReport(d)["routes"] ?? .null
         }
-        return .text(JSONValue.object(o).jsonString(pretty: true))
+        return .text(Self.capped(JSONValue.object(o).jsonString(pretty: true), hint: kind == "apps" ? "Use list_apps with filter to find one app." : "Pass extra_args to narrow it, or use devicectl and filter the JSON."))
+    }
+
+    /// devicectl commands for the CoreDevice features people ask for most, by the feature's
+    /// last word. The second value is the `device info` report that answers it, if any.
+    static func devicectlForFeature(_ id: String) -> (String, String?)? {
+        let last = (id.split(separator: ".").last.map(String.init) ?? id).lowercased()
+        let table: [String: (String, String?)] = [
+            "getlockstate": ("devicectl device info lockState", "lockState"),
+            "listprocesses": ("devicectl device info processes", "processes"),
+            "listapps": ("devicectl device info apps", "apps"),
+            "getdisplayinfo": ("devicectl device info displays", "displays"),
+            "getdeviceinfo": ("devicectl device info details", "details"),
+            "fetchddimetadata": ("devicectl device info ddiServices", "ddiServices"),
+            "capturescreenshot": ("devicectl device capture screenshot (the screenshot tool)", nil),
+            "launchapplication": ("devicectl device process launch (the open_app tool)", nil),
+            "sendsignaltoprocess": ("devicectl device process terminate (the close_app tool)", nil),
+            "openurl": ("devicectl device process openURL (the open_url tool)", nil),
+        ]
+        return table[last]
+    }
+
+    /// Tool results stay readable: past `limit` characters the text is cut, with a note saying so.
+    static let outputLimit = 40_000
+    static func capped(_ text: String, limit: Int = outputLimit, hint: String) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "\n… cut at \(limit) of \(text.count) characters. \(hint)"
     }
 
     static func needsDevice(_ args: [String]) -> Bool {
@@ -1042,7 +1127,14 @@ public final class FleetTools: ToolProvider {
         let r = try devicectl.runAny(argv, timeout: timeout, input: try args.string("stdin").map { Data($0.utf8) }, json: try args.bool("json") ?? true)
         var o: [String: JSONValue] = ["command": .string((["devicectl"] + argv).joined(separator: " ")), "exitStatus": .int(Int(r.status))]
         if let deviceName { o["device"] = .string(deviceName) }
-        if let j = r.json { o["json"] = j }
+        if let j = r.json {
+            let t = j.jsonString()
+            if t.count > Self.outputLimit {
+                o["json_cut"] = .string(Self.capped(t, hint: "The full JSON is \(t.count) characters; narrow the command (a filter or --include flags)."))
+            } else {
+                o["json"] = j
+            }
+        }
         let so = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         let se = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         if !so.isEmpty { o["stdout"] = .string(String(so.suffix(20000))) }

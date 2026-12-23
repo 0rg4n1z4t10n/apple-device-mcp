@@ -239,16 +239,34 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
 
     public func longPress(at p: Point, duration: Double) async throws {
         try digitizer(p, .start)
-        try await pause(duration)
-        try digitizer(p, .end)
+        // A held finger keeps reporting where it is; without these the phone can treat the
+        // touch as stale and miss its release.
+        let start = Date()
+        while Date().timeIntervalSince(start) < duration {
+            try await pause(min(0.1, max(0, duration - Date().timeIntervalSince(start))))
+            try digitizer(p, .move)
+        }
+        try release(p)
         try await pause(0.2)
+    }
+
+    /// Lifts the finger, and sends the lift once more a moment later: a dropped lift leaves the
+    /// touch held, and every later tap is then ignored.
+    func release(_ p: Point, edge: UInt64 = 0) throws {
+        try digitizer(p, .end, edge: edge)
+        Thread.sleep(forTimeInterval: 0.05)
+        try? digitizer(p, .end, edge: edge)
     }
 
     public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
         try await gesture(from: a, to: b, duration: duration, hold: hold, edge: 0)
     }
 
-    func gesture(from a: Point, to b: Point, duration: Double, hold: Double, edge: UInt64) async throws {
+    public func scrollDrag(from a: Point, to b: Point) async throws {
+        try await gesture(from: a, to: b, duration: 0.6, hold: 0.05, edge: 0, endHold: 0.25)
+    }
+
+    func gesture(from a: Point, to b: Point, duration: Double, hold: Double, edge: UInt64, endHold: Double = 0) async throws {
         let steps = max(8, Int(duration * 60))
         try digitizer(a, .start, edge: edge)
         try await pause(max(0.01, hold))
@@ -256,7 +274,14 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
             try digitizer(p, .move, edge: edge)
             try await pause(duration / Double(steps))
         }
-        try digitizer(b, .end, edge: edge)
+        // Holding still before lifting stops the scroll view's momentum.
+        var held = 0.0
+        while held < endHold {
+            try await pause(0.05)
+            held += 0.05
+            try digitizer(b, .move, edge: edge)
+        }
+        try release(b, edge: edge)
         try await pause(0.25)
     }
 
@@ -317,7 +342,31 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
 
     /// The side button toggles; there is no separate lock and wake.
     public func setLocked(_ locked: Bool) async throws {
+        _ = try await lock(locked)
+    }
+
+    /// Locks (or wakes) with short side-button presses, checking devicectl's lock state so it
+    /// never presses when the phone is already where it was asked to be. Returns what happened.
+    public func lock(_ locked: Bool) async throws -> String {
+        let d = try resolveDevice()
+        let before = devicectl.isLocked(device: d)
+        if locked, before == true { return "\(d.name) is already locked." }
+        if !locked, before == false { return "\(d.name) is already awake and unlocked; I didn't press the side button (that would lock it)." }
         try await click(.side)
+        try await pause(1.5)
+        let after = devicectl.isLocked(device: d)
+        if locked {
+            if after == true { return "Locked \(d.name)." }
+            if after == false {
+                // Too short to register: one slightly longer press, still well short of Siri.
+                try await click(.sideLonger)
+                try await pause(1.5)
+                if devicectl.isLocked(device: d) == true { return "Locked \(d.name) (on the second press)." }
+                return "Pressed the side button twice, but \(d.name) still reports unlocked. Its screen may be lit with Auto-Lock off; lock it on the phone."
+            }
+            return "Pressed the side button once; \(d.name) didn't report its lock state, so check a screenshot."
+        }
+        return "Pressed the side button once to wake \(d.name) to the Lock Screen (a passcode still has to be entered on the phone)."
     }
 
     public func terminate(bundleId: String) async throws -> Bool {

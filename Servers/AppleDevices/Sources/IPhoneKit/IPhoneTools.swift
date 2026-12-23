@@ -310,7 +310,10 @@ public final class IPhoneTools: ToolProvider {
         let wantShot = ((try? args.bool("screenshot_after")) ?? nil) ?? defaultAfter
         if !result.isError, Self.actionTools.contains(name), wantShot {
             do {
-                try await Task.sleep(nanoseconds: 600_000_000)
+                // An app that is opening shows black, then its launch screen: wait (a few seconds
+                // at most) until the screen stops changing and isn't black.
+                let launching = ["iphone_open_app", "iphone_open_url", "iphone_spotlight"].contains(name)
+                try await settle(limit: launching ? 6 : 2)
                 let shot = try await screenshot(Args([:]))
                 result.content.append(contentsOf: shot.content)
             } catch {
@@ -385,10 +388,8 @@ public final class IPhoneTools: ToolProvider {
             case "iphone_lock":
                 let locked = try args.bool("locked") ?? true
                 let c = try await control(ButtonControl.self)
+                if let cd = c as? CoreDeviceDriver { return .text(try await cd.lock(locked)) }
                 try await c.setLocked(locked)
-                if c is CoreDeviceDriver {
-                    return .text("Pressed the side button, which locks a lit screen and wakes a dark one.")
-                }
                 return .text(locked ? "Locked the iPhone." : "Woke the iPhone.")
             case "iphone_close_app": return try await closeApp(args)
             case "iphone_active_app":
@@ -406,6 +407,19 @@ public final class IPhoneTools: ToolProvider {
             return .error(e.message)
         } catch {
             return .error(String(describing: error))
+        }
+    }
+
+    /// Waits until two screenshots in a row match and the screen isn't black, or `limit` seconds.
+    func settle(limit: Double) async throws {
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let deadline = Date().addingTimeInterval(limit)
+        var last: Thumbnail?
+        while Date() < deadline {
+            guard let t = Thumbnail(try await driver.capture().image) else { return }
+            if let last, !t.isMostlyBlack, t.difference(to: last) < 0.01 { return }
+            last = t
+            try await Task.sleep(nanoseconds: 400_000_000)
         }
     }
 
@@ -532,12 +546,23 @@ public final class IPhoneTools: ToolProvider {
         let amount = try args.double("amount") ?? (horizontal ? s.width : s.height) * 0.5
         let center = Point(x: try args.double("x") ?? s.width / 2, y: try args.double("y") ?? s.height / 2)
         let limit = horizontal ? s.width : s.height
-        let (from, to) = dir.drag(center: center, distance: min(max(amount, 10), limit * 0.9))
+        // A long scroll is several short drags, each stopped before lifting, so the content
+        // moves by about the amount asked instead of being flung (a flick past the top of a
+        // sheet closes it). Drags stay in the middle of the screen, away from the edges.
+        let total = min(max(amount, 10), limit * 5)
+        let chunk = limit * 0.4
+        let count = max(1, Int((total / chunk).rounded(.up)))
+        let each = total / Double(count)
+        let mid = Point(x: min(max(center.x, s.width * 0.2), s.width * 0.8), y: min(max(center.y, s.height * 0.3), s.height * 0.7))
+        let (from, to) = dir.drag(center: mid, distance: each)
         func clamp(_ p: Point) -> Point { Point(x: min(max(p.x, 1), s.width - 1), y: min(max(p.y, 1), s.height - 1)) }
         let a = try CoordinateMapper.map(clamp(from), from: s, into: Box(x: 0, y: 0, width: 1, height: 1))
         let b = try CoordinateMapper.map(clamp(to), from: s, into: Box(x: 0, y: 0, width: 1, height: 1))
-        try await driver.drag(from: a, to: b, duration: 0.35, hold: 0)
-        return .text("Scrolled \(dir.rawValue).")
+        for i in 0..<count {
+            if i > 0 { try await Task.sleep(nanoseconds: 150_000_000) }
+            try await driver.scrollDrag(from: a, to: b)
+        }
+        return .text("Scrolled \(dir.rawValue) by about \(Self.fmt(total)) px\(count > 1 ? " in \(count) drags" : "").")
     }
 
     // MARK: Keyboard

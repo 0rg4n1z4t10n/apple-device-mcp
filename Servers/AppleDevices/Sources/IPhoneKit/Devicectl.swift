@@ -362,9 +362,21 @@ public final class Devicectl {
         try runPlain(["device", "pasteboard", "copy", "--device", device.identifier, "--timeout", "30"], timeout: 40, input: Data(text.utf8))
     }
 
+    /// The lock state `devicectl device info lockState` reports: true when locked, nil when it
+    /// reports none.
+    public func isLocked(device: DeviceInfo) -> Bool? {
+        guard let data = try? runJSON(["device", "info", "lockState", "--device", device.identifier], timeout: 30),
+              let root = try? JSONValue.parse(data), case let .object(o)? = root["result"] else { return nil }
+        return DevicectlParser.lockState(o)
+    }
+
     /// Quits a running app by bundle id. Returns false if it wasn't running.
     public func terminate(bundleId: String, device: DeviceInfo) throws -> Bool {
-        let apps = try DevicectlParser.appURLs(from: runJSON(["device", "info", "apps", "--device", device.identifier]))
+        // --include-all-apps lists the built-in apps (Clock, Safari, Settings) too.
+        var apps = (try? DevicectlParser.appURLs(from: runJSON(["device", "info", "apps", "--device", device.identifier, "--include-all-apps"]))) ?? [:]
+        if apps[bundleId] == nil {
+            apps.merge(try DevicectlParser.appURLs(from: runJSON(["device", "info", "apps", "--device", device.identifier]))) { a, _ in a }
+        }
         guard let appURL = apps[bundleId] else { throw ToolError("\(bundleId) isn't installed on \(device.name).") }
         let processes = try DevicectlParser.processes(from: runJSON(["device", "info", "processes", "--device", device.identifier]))
         guard let pid = DevicectlParser.pid(of: appURL, in: processes) else { return false }
@@ -374,6 +386,16 @@ public final class Devicectl {
 }
 
 extension DevicectlParser {
+    /// true when a lockState result says locked.
+    public static func lockState(_ o: [String: JSONValue]) -> Bool? {
+        for (k, v) in o {
+            let key = k.lowercased()
+            if key == "islocked" || key == "locked" || key == "devicelocked" || key == "passcoderequired" { return v.boolValue }
+            if key == "isunlocked" || key == "unlocked" { return v.boolValue.map { !$0 } }
+        }
+        return nil
+    }
+
     /// bundle id -> app bundle URL, from `device info apps`.
     public static func appURLs(from data: Data) throws -> [String: String] {
         let root = try JSONValue.parse(data)

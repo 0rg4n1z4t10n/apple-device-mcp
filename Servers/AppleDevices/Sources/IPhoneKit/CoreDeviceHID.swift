@@ -24,8 +24,11 @@ public enum CoreDeviceHIDWire {
 
         public static let home = Button(usagePage: 0x0C, usageCode: 0x40, hold: 0.08)
         /// The side button. It toggles: a lit screen locks, a dark one wakes to the Lock Screen.
-        /// It only registers when held between about 0.3 and 0.6 s.
-        public static let side = Button(usagePage: 0x0C, usageCode: 0x30, hold: 0.4)
+        /// A short press: held much longer (0.4 s plus network delay) the phone takes it as a
+        /// long press and opens Siri. The lock tool checks the result and presses once more,
+        /// a little longer, if the first was too short to count.
+        public static let side = Button(usagePage: 0x0C, usageCode: 0x30, hold: 0.12)
+        public static let sideLonger = Button(usagePage: 0x0C, usageCode: 0x30, hold: 0.25)
         public static let volumeUp = Button(usagePage: 0x0C, usageCode: 0xE9, hold: 0.08)
         public static let volumeDown = Button(usagePage: 0x0C, usageCode: 0xEA, hold: 0.08)
         /// Apple vendor keyboard usage that opens the App Switcher.

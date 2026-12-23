@@ -237,6 +237,35 @@ final class DeviceHubTests: XCTestCase {
     /// Xcode 27's devicectl lists simulators beside real devices ("sameMachine"). They are
     /// marked as simulators, a booted one is reached through simctl, and with no device named a
     /// real device is picked.
+    func testToolNamesInMessages() {
+        let r = FleetTools.withToolNames(.text("Use iphone_read_screen and iphone_tap_text, or iphone_status. Type with iphone_type_text."))
+        XCTAssertEqual(r.textContent, "Use read_screen and tap_text, or control_status. Type with type_text.")
+    }
+
+    func testCarPlayDisplayChoice() throws {
+        let lcd = try JSONValue.parse(Data(#"{"name":"LCD","uniqueID":"LCD"}"#.utf8))
+        let car = try JSONValue.parse(Data(#"{"name":"CarPlay","uniqueID":"car-1"}"#.utf8))
+        XCTAssertNil(FleetTools.carPlayDisplay([lcd]))
+        XCTAssertTrue(FleetTools.isMainDisplay(lcd))
+        XCTAssertEqual(FleetTools.carPlayDisplay([lcd, car]), "car-1")
+    }
+
+    func testOutputCapAndFeatureFallback() {
+        let long = String(repeating: "a", count: 50_000)
+        let cut = FleetTools.capped(long, hint: "Narrow it.")
+        XCTAssertTrue(cut.count < 41_000)
+        XCTAssertTrue(cut.contains("cut at 40000 of 50000 characters. Narrow it."))
+        XCTAssertEqual(FleetTools.capped("short", hint: "x"), "short")
+        XCTAssertEqual(FleetTools.devicectlForFeature("com.apple.coredevice.feature.getlockstate")?.1, "lockState")
+        XCTAssertNil(FleetTools.devicectlForFeature("com.apple.coredevice.feature.somethingelse"))
+    }
+
+    func testLockStateParsing() {
+        XCTAssertEqual(DevicectlParser.lockState(["passcodeRequired": true]), true)
+        XCTAssertEqual(DevicectlParser.lockState(["isUnlocked": true]), false)
+        XCTAssertNil(DevicectlParser.lockState(["other": 1]))
+    }
+
     func testDevicectlListsSimulators() async throws {
         final class Runner: CommandRunner, @unchecked Sendable {
             var calls: [[String]] = []

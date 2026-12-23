@@ -25,21 +25,23 @@ public struct PhoneSetup {
         public init() {}
     }
 
-    /// Services worth knowing about, by what they enable.
-    public static let knownServices: [(needle: String, meaning: String)] = [
-        ("com.apple.coredevice.hid", "Device Hub input (touch, buttons, keyboard)"),
-        ("displayservice", "Device Hub live picture"),
-        ("screencapture", "Screenshots through devicectl"),
-        ("testmanagerd.remote.automation", "Remote automation (experimental input for iOS 17 to 26)"),
-        ("testmanagerd", "XCTest (WebDriverAgent's route)"),
-        ("pasteboard", "Clipboard"),
+    /// Services worth knowing about, by what they enable, with the words that name them in
+    /// devicectl's ddiServices answer or in the device's CoreDevice feature list.
+    public static let knownServices: [(needles: [String], meaning: String)] = [
+        (["remote.hid", "com.apple.coredevice.hid", "dtuhidd", "universalhidservice"], "Device Hub input (touch, buttons, keyboard)"),
+        (["startmediastream", "mediastream", "displayservice", "remotedisplay"], "Device Hub live picture"),
+        (["capturescreenshot", "screencapture", "screenshot"], "Screenshots through devicectl"),
+        (["testmanagerd.remote.automation"], "Remote automation (experimental input for iOS 17 to 26)"),
+        (["testmanagerd"], "XCTest (WebDriverAgent's route)"),
+        (["pasteboard"], "Clipboard"),
     ]
 
-    /// Which known services appear anywhere in devicectl's ddiServices answer.
-    public static func services(in json: JSONValue) -> [String: Bool] {
-        let text = json.jsonString().lowercased()
+    /// Which known services appear in devicectl's ddiServices answer or the device's features.
+    /// Xcode 27 lists the Device Hub services among the features, not in ddiServices.
+    public static func services(in json: JSONValue, features: [String] = []) -> [String: Bool] {
+        let text = (json.jsonString() + " " + features.joined(separator: " ")).lowercased()
         var out: [String: Bool] = [:]
-        for s in knownServices { out[s.meaning] = text.contains(s.needle.lowercased()) }
+        for s in knownServices { out[s.meaning] = s.needles.contains { text.contains($0.lowercased()) } }
         return out
     }
 
@@ -104,9 +106,14 @@ public struct PhoneSetup {
         do {
             let json = try devicectl.ddiServices(device: device, mount: options.mountDiskImage)
             if options.mountDiskImage { note("Asked devicectl to mount or update Xcode's developer disk image.") }
-            report["services"] = .object(Self.services(in: json).mapValues { JSONValue.bool($0) })
+            report["services"] = .object(Self.services(in: json, features: device.capabilities).mapValues { JSONValue.bool($0) })
         } catch {
-            report["services"] = .string("couldn't list: \(error)\(options.mountDiskImage ? "" : " (try mount_disk_image: true)")")
+            if device.capabilities.isEmpty {
+                report["services"] = .string("couldn't list: \(error)\(options.mountDiskImage ? "" : " (try mount_disk_image: true)")")
+            } else {
+                report["services"] = .object(Self.services(in: .null, features: device.capabilities).mapValues { JSONValue.bool($0) })
+                note("devicectl's ddiServices failed (\(String(describing: error).prefix(200))); services are read from the device's features.")
+            }
         }
 
         if let major = CoreDeviceDriver.majorVersion(device.osVersion) {

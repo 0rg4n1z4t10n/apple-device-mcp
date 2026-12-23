@@ -443,6 +443,16 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(s["Device Hub live picture"], false)
     }
 
+    func testFindsServicesInFeatures() {
+        let s = PhoneSetup.services(in: .null, features: ["com.apple.coredevice.feature.remote.hid.digitizer",
+                                                          "com.apple.coredevice.feature.startmediastream",
+                                                          "com.apple.coredevice.feature.capturescreenshot"])
+        XCTAssertEqual(s["Device Hub input (touch, buttons, keyboard)"], true)
+        XCTAssertEqual(s["Device Hub live picture"], true)
+        XCTAssertEqual(s["Screenshots through devicectl"], true)
+        XCTAssertEqual(s["Clipboard"], false)
+    }
+
     func testLockdownUDIDMatching() {
         XCTAssertEqual(Lockdown.normalize("00008110-001A2B3C4D5E6F"), Lockdown.normalize("00008110001a2b3c4d5e6f"))
     }

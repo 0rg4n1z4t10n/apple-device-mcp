@@ -134,6 +134,9 @@ public final class NativeDriver: PhoneDriver {
     public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
         try await with { try await $0.drag(from: a, to: b, duration: duration, hold: hold) }
     }
+    public func scrollDrag(from a: Point, to b: Point) async throws {
+        try await with { try await $0.scrollDrag(from: a, to: b) }
+    }
     public func typeText(_ text: String) async throws { try await with { try await $0.typeText(text) } }
     public func press(_ key: NamedKey, modifiers: Modifiers) async throws { try await with { try await $0.press(key, modifiers: modifiers) } }
     public func goHome() async throws { try await with { try await $0.goHome() } }
@@ -262,6 +265,9 @@ public final class SmartDriver: PhoneDriver {
     public func longPress(at p: Point, duration: Double) async throws { try await with { try await $0.longPress(at: p, duration: duration) } }
     public func drag(from a: Point, to b: Point, duration: Double, hold: Double) async throws {
         try await with { try await $0.drag(from: a, to: b, duration: duration, hold: hold) }
+    }
+    public func scrollDrag(from a: Point, to b: Point) async throws {
+        try await with { try await $0.scrollDrag(from: a, to: b) }
     }
     public func typeText(_ text: String) async throws { try await with { try await $0.typeText(text) } }
     public func press(_ key: NamedKey, modifiers: Modifiers) async throws { try await with { try await $0.press(key, modifiers: modifiers) } }

@@ -26,6 +26,12 @@ public struct Thumbnail: Equatable {
         pixels = buf
     }
 
+    /// True when nearly the whole screen is black, as it is while an app is still launching.
+    public var isMostlyBlack: Bool {
+        guard !pixels.isEmpty else { return false }
+        return Double(pixels.filter { $0 < 16 }.count) / Double(pixels.count) > 0.97
+    }
+
     /// Share of the image that differs, from 0 (identical) to 1. Small per-pixel noise is ignored.
     public func difference(to other: Thumbnail) -> Double {
         guard pixels.count == other.pixels.count, !pixels.isEmpty else { return 1 }

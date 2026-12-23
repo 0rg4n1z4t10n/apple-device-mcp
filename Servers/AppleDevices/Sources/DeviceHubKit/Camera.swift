@@ -61,16 +61,7 @@ extension FleetTools {
     }
 
     /// The lock state devicectl reports, when it reports one: true when locked.
-    func isLocked(_ d: DeviceInfo) -> Bool? {
-        guard let r = try? devicectl.runAny(["device", "info", "lockState", "--device", d.identifier], timeout: 30, json: true),
-              case let .object(o)? = r.json?["result"] else { return nil }
-        for (k, v) in o {
-            let key = k.lowercased()
-            if key == "islocked" || key == "locked" || key == "devicelocked" { return v.boolValue }
-            if key == "isunlocked" || key == "unlocked" { return v.boolValue.map { !$0 } }
-        }
-        return nil
-    }
+    func isLocked(_ d: DeviceInfo) -> Bool? { devicectl.isLocked(device: d) }
 
     func camera(_ args: Args) async throws -> ToolResult {
         let action = (try args.string("action") ?? "list").lowercased()

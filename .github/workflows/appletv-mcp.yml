@@ -24,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   # An earlier build of the same helper source is reused: it was tested then, and rebuilding it
@@ -33,20 +34,40 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       key: ${{ steps.key.outputs.key }}
-      hit: ${{ steps.restore.outputs.cache-hit }}
+      hit: ${{ steps.restore.outputs.cache-hit == 'true' || steps.earlier.outputs.found == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - id: key
-        run: echo "key=appletv-${{ hashFiles('Servers/AppleTV/**', '.github/workflows/appletv-mcp.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=appletv-${{ hashFiles('Servers/AppleTV/**') }}" >> "$GITHUB_OUTPUT"
       - id: restore
         uses: actions/cache/restore@v4
         with:
           path: Servers/AppleTV/build/out
           key: ${{ steps.key.outputs.key }}
           enableCrossOsArchive: true
-      - if: steps.restore.outputs.cache-hit == 'true'
+      # The cache only reaches back to builds on this branch and the default branch; an earlier
+      # run's appletv-release artifact for the same Servers/AppleTV tree is just as good.
+      - id: earlier
+        if: steps.restore.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree="$(git rev-parse HEAD:Servers/AppleTV)"
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=appletv-release&per_page=30" --jq '.artifacts[] | select(.expired | not) | .id'); do
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --jq .workflow_run.head_sha)"
+            git fetch -q --depth 1 origin "$sha" 2>/dev/null || continue
+            [ "$(git rev-parse "$sha:Servers/AppleTV" 2>/dev/null)" = "$tree" ] || continue
+            mkdir -p Servers/AppleTV/build/out
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/appletv.zip"
+            unzip -q -o "$RUNNER_TEMP/appletv.zip" -d Servers/AppleTV/build/out
+            echo "Reusing artifact $id from $sha (same Servers/AppleTV tree $tree)."
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          done
+          echo "found=false" >> "$GITHUB_OUTPUT"
+      - if: steps.restore.outputs.cache-hit == 'true' || steps.earlier.outputs.found == 'true'
         run: ls -l Servers/AppleTV/build/out
-      - if: steps.restore.outputs.cache-hit == 'true'
+      - if: steps.restore.outputs.cache-hit == 'true' || steps.earlier.outputs.found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: appletv-release
@@ -129,6 +150,7 @@ jobs:
           pkgutil --pkg-info io.github.0rg4n1z4t10n.appletv-mcp
 
       - uses: actions/cache/save@v4
+        continue-on-error: true
         with:
           path: Servers/AppleTV/build/out
           key: ${{ needs.cached.outputs.key }}

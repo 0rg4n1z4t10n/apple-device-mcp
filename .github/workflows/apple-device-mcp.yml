@@ -34,6 +34,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 # A newer push to a work branch replaces that branch's older test run. Releases (called from
 # release.yml on master) get a group of their own and are never cancelled.

@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 # One release at a time, and never cancelled: VERSION changes are rare.
 # One group per commit: a release run is never cancelled or replaced by another push.

@@ -46,7 +46,8 @@ public final class FleetTools: ToolProvider {
                 let o: JSONValue = ["device": .string(d.name), "frontmost": front.first ?? .null,
                                     "source": "the developer services' process list (WebDriverAgent isn't running)",
                                     "note": .string(front.isEmpty ? "The process list marked no app as in front; running apps are listed instead, and the Home Screen may be showing." : ""),
-                                    "running_apps": front.isEmpty ? (r["running_apps"] ?? .null) : .null]
+                                    "running_apps": front.isEmpty ? (r["running_apps"] ?? .null) : .null,
+                                    "fields_seen": front.isEmpty ? (r["fields"] ?? .null) : .null]
                 return .text(o.jsonString(pretty: true))
             case "ui_tree":
                 let limit = min(max(try args.int("limit") ?? 80, 5), 300)

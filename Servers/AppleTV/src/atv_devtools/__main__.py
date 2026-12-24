@@ -86,6 +86,12 @@ async def serve() -> None:
                 result = await dt.remote_automation_probe()
             elif method == "probe":
                 result = await dt.probe(**params)
+            elif method == "foreground":
+                result = await dt.foreground()
+            elif method == "ui_elements":
+                result = await dt.ui_elements(**params)
+            elif method == "press_element":
+                result = await dt.press_element(**params)
             elif method == "has_setup":
                 result = dt.has_setup()
             elif method == "mount":

@@ -125,6 +125,7 @@ class DevTools:
     def __init__(self) -> None:
         self.mode = os.environ.get("APPLETV_MCP_TUNNEL", "auto").strip().lower()
         self.udid = os.environ.get("APPLETV_MCP_DEV_UDID") or None
+        self.any_device = bool(self.udid) and os.environ.get("APPLE_DEVICE_MCP_DEVTOOLS_ANY_DEVICE") == "1"
         self.auto_mount = os.environ.get("APPLETV_MCP_AUTO_MOUNT", "1") not in ("0", "false", "no")
         self._tunnel: Any = None
         self._rsd: Any = None
@@ -270,7 +271,7 @@ class DevTools:
                         f"Could not reach the Xcode-paired Apple TV {serial} through macOS ({type(e).__name__}: {e}). "
                         + SETUP_HINT
                     ) from e
-                if not _is_apple_tv(rsd):
+                if not self.any_device and not _is_apple_tv(rsd):
                     try:
                         await rsd.close()
                     except Exception:  # noqa: BLE001
@@ -565,6 +566,72 @@ class DevTools:
             report["error"] = f"{type(e).__name__}: {e}"
         report["attempts"] = attempts
         return report
+
+    async def foreground(self) -> dict[str, Any]:
+        """Running apps from the developer process list, with the ones it marks as in front."""
+        from pymobiledevice3.services.dvt.instruments.device_info import DeviceInfo
+        from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+
+        rsd = await self.rsd()
+        async with DvtProvider(rsd) as dvt, DeviceInfo(dvt) as info:
+            procs = await info.proclist()
+        apps = [p for p in procs if p.get("isApplication")]
+
+        def brief(p: dict[str, Any]) -> dict[str, Any]:
+            return {k: p.get(k) for k in ("name", "realAppName", "bundleIdentifier", "pid") if p.get(k) is not None}
+
+        front = [brief(p) for p in apps if p.get("foregroundRunning")]
+        return {
+            "foreground": front,
+            "running_apps": [brief(p) for p in apps][:60],
+            "fields": sorted({k for p in apps for k in p})[:40],
+        }
+
+    async def _walk_elements(self, ax: Any, limit: int, seconds: float, want: Optional[str] = None) -> tuple[list[dict[str, Any]], Any]:
+        found: list[dict[str, Any]] = []
+        hit: Any = None
+        wanted = (want or "").casefold()
+
+        async def walk() -> None:
+            nonlocal hit
+            async for focus in ax.iter_elements():
+                el = focus.element
+                item = {"label": focus.caption, "spoken": focus.spoken_description}
+                if el is not None:
+                    item["role"] = el.role_description
+                found.append(item)
+                if wanted and el is not None and wanted in " ".join(str(v) for v in item.values() if v).casefold():
+                    hit = el
+                    return
+                if len(found) >= limit:
+                    return
+
+        try:
+            await asyncio.wait_for(walk(), seconds)
+        except (asyncio.TimeoutError, TimeoutError):
+            pass
+        return found, hit
+
+    async def ui_elements(self, limit: int = 80, seconds: float = 30) -> list[dict[str, Any]]:
+        """The foreground app's accessibility elements in focus order, as VoiceOver would read them."""
+        from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
+
+        rsd = await self.rsd()
+        async with AccessibilityAudit(rsd) as ax:
+            found, _ = await self._walk_elements(ax, limit, seconds)
+        return found
+
+    async def press_element(self, text: str, limit: int = 120, seconds: float = 40) -> dict[str, Any]:
+        """Activates the first element whose label contains text, as VoiceOver's double tap does."""
+        from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
+
+        rsd = await self.rsd()
+        async with AccessibilityAudit(rsd) as ax:
+            found, hit = await self._walk_elements(ax, limit, seconds, want=text)
+            if hit is None:
+                raise DevToolsError(f"No element labelled '{text}' among the {len(found)} read: " + ", ".join(str(f.get("label")) for f in found[:30]))
+            await ax.perform_press(hit.identifier)
+        return {"pressed": found[-1]}
 
     def has_setup(self) -> bool:
         if self.mode == "native" or self._mode_used is not None:

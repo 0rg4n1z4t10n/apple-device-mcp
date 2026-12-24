@@ -20,6 +20,51 @@ public final class FleetTools: ToolProvider {
     private let lock = NSLock()
     private var perDevice: [String: IPhoneTools] = [:]
     let macs = RemoteMacs()
+    private var devTools: [String: DevToolsClient] = [:]
+
+    func devToolsClient(_ d: DeviceInfo) -> DevToolsClient? {
+        guard let helper = appleTV?.executable else { return nil }
+        guard let udid = d.udid else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        if let c = devTools[udid] { return c }
+        let c = DevToolsClient(executable: DevToolsClient.executable(besideHelper: helper), udid: udid)
+        guard c.isInstalled else { return nil }
+        devTools[udid] = c
+        return c
+    }
+
+    /// active_app, ui_tree and tap_element without WebDriverAgent, through the developer
+    /// services' process list and accessibility service.
+    func withoutWDA(_ short: String, _ d: DeviceInfo, _ args: Args, wdaError: ToolResult) async -> ToolResult {
+        guard let c = devToolsClient(d) else { return wdaError }
+        let why = String(wdaError.textContent.prefix(200))
+        do {
+            switch short {
+            case "active_app":
+                let r = try c.call("foreground", timeout: 90)
+                let front = r["foreground"]?.arrayValue ?? []
+                let o: JSONValue = ["device": .string(d.name), "frontmost": front.first ?? .null,
+                                    "source": "the developer services' process list (WebDriverAgent isn't running)",
+                                    "note": .string(front.isEmpty ? "The process list marked no app as in front; running apps are listed instead, and the Home Screen may be showing." : ""),
+                                    "running_apps": front.isEmpty ? (r["running_apps"] ?? .null) : .null]
+                return .text(o.jsonString(pretty: true))
+            case "ui_tree":
+                let limit = min(max(try args.int("limit") ?? 80, 5), 300)
+                let r = try c.call("ui_elements", params: ["limit": .int(limit), "seconds": 40], timeout: 120)
+                let o: JSONValue = ["device": .string(d.name), "elements": r,
+                                    "source": "the accessibility service, in the order VoiceOver reads them (labels and roles, no positions; WebDriverAgent isn't running). tap_element activates one by its label."]
+                return .text(o.jsonString(pretty: true))
+            case "tap_element":
+                let text = try args.requireString("text")
+                let r = try c.call("press_element", params: ["text": .string(text)], timeout: 120)
+                return .text("Activated the element \((r["pressed"]?["label"]?.stringValue).map { "'\($0)'" } ?? "matching '\(text)'") through the accessibility service, as VoiceOver's double tap does (WebDriverAgent isn't running).")
+            default:
+                return wdaError
+            }
+        } catch {
+            return .error("\(why)\nThe developer services couldn't do it either: \(error)")
+        }
+    }
     /// Makes the per-device touch tool set (tests can swap it). It shares this server's devicectl.
     public var makeTouchTools: (ServerConfig) -> IPhoneTools
 
@@ -491,6 +536,9 @@ public final class FleetTools: ToolProvider {
         if device.devicePlatform.hasTouchScreen {
             if short == "press_button" { return await touchTools(for: device).call(name: "iphone_press_button", arguments: forward) }
             var r = await touchTools(for: device).call(name: iphoneName, arguments: forward)
+            if r.isError, ["active_app", "ui_tree", "tap_element"].contains(short), r.textContent.contains("WebDriverAgent") {
+                return await withoutWDA(short, device, args, wdaError: r)
+            }
             if short == "control_status", !r.isError {
                 let rec = captureSubcommand(containing: "record")
                 r.content.append(.text(rec == nil

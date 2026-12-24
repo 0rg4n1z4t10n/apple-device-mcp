@@ -481,4 +481,21 @@ final class SetupTests: XCTestCase {
         let other = ScrollMeter(pixels: (0..<(w * h)).map { _ in UInt8.random(in: 0...255, using: &rng) }, w: w, h: h)
         XCTAssertNil(other.shift(from: before, horizontal: false))
     }
+
+    func testAlertReadFromScreen() {
+        func item(_ t: String, _ y: Double) -> TextItem { TextItem(text: t, confidence: 1, box: Box(x: 100, y: y, width: 100, height: 20)) }
+        let items = [item("Settings", 40), item("\u{201C}Maps\u{201D} Would Like to Send You Notifications", 380),
+                     item("Notifications may include alerts.", 410), item("Don\u{2019}t Allow", 470), item("Allow", 470), item("Wi-Fi", 700)]
+        let found = IPhoneTools.alertOnScreen(items, height: 852)
+        XCTAssertEqual(found?.buttons.map(\.text), ["Don\u{2019}t Allow", "Allow"])
+        XCTAssertTrue(found?.text.contains("Would Like to Send You Notifications") == true)
+        XCTAssertFalse(found?.text.contains("Settings") == true)
+        XCTAssertNil(IPhoneTools.alertOnScreen([item("Wi-Fi", 300), item("Bluetooth", 340)], height: 852))
+    }
+
+    func testDeveloperModeFromDetails() {
+        XCTAssertEqual(DevicectlParser.developerMode(["deviceProperties": ["developerModeStatus": "enabled"]]), true)
+        XCTAssertEqual(DevicectlParser.developerMode(["deviceProperties": ["developerModeStatus": "disabled"]]), false)
+        XCTAssertNil(DevicectlParser.developerMode(["other": 1]))
+    }
 }

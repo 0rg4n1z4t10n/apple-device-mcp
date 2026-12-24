@@ -368,6 +368,13 @@ public final class Devicectl {
         return DevicectlParser.lockState(o)
     }
 
+    /// Developer Mode as devicectl's device details report it, when they do.
+    public func developerMode(device: DeviceInfo) -> Bool? {
+        guard let data = try? runJSON(["device", "info", "details", "--device", device.identifier], timeout: 60),
+              let root = try? JSONValue.parse(data) else { return nil }
+        return DevicectlParser.developerMode(root["result"] ?? root)
+    }
+
     /// Quits a running app by bundle id. Returns false if it wasn't running.
     public func terminate(bundleId: String, device: DeviceInfo) throws -> Bool {
         // --include-all-apps lists the built-in apps (Clock, Safari, Settings) too.
@@ -384,6 +391,24 @@ public final class Devicectl {
 }
 
 extension DevicectlParser {
+    /// Finds developerModeStatus ("enabled"/"disabled") or a developerMode flag anywhere in the JSON.
+    public static func developerMode(_ v: JSONValue) -> Bool? {
+        switch v {
+        case .object(let o):
+            for (k, x) in o where k.lowercased().hasPrefix("developermode") {
+                if let b = x.boolValue { return b }
+                if let s = x.stringValue?.lowercased() { return s == "enabled" || s == "on" }
+            }
+            for x in o.values { if let r = developerMode(x) { return r } }
+            return nil
+        case .array(let a):
+            for x in a { if let r = developerMode(x) { return r } }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     public static func lockState(_ o: [String: JSONValue]) -> Bool? {
         for (k, v) in o {
             let key = k.lowercased()

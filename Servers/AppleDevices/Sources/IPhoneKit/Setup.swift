@@ -71,7 +71,11 @@ public struct PhoneSetup {
                 let dm = try lockdown.developerMode(udid: device.udid)
                 report["developerMode"] = dm.map { JSONValue.bool($0) } ?? .string("unknown")
             } catch {
-                report["developerMode"] = .string("couldn't read: \(error)")
+                if let on = devicectl.developerMode(device: device) {
+                    report["developerMode"] = .bool(on)
+                } else {
+                    report["developerMode"] = .string("couldn't read: \(error)")
+                }
             }
             if options.revealDeveloperMode {
                 do {
@@ -93,7 +97,7 @@ public struct PhoneSetup {
                 let at = try lockdown.assistiveTouch(udid: device.udid)
                 report["assistiveTouch"] = at.map { JSONValue.bool($0) } ?? .string("unknown")
             } catch {
-                report["assistiveTouch"] = .string("couldn't read: \(error)")
+                report["assistiveTouch"] = .string("couldn't read: \(error). AssistiveTouch is read through a USB (or synced Wi-Fi) lockdown connection; over Device Hub's Wi-Fi link alone it can't be read.")
             }
         } else {
             report["lockdown"] = "macOS's MobileDevice framework isn't available"

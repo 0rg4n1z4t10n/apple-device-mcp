@@ -219,7 +219,7 @@ public final class FleetTools: ToolProvider {
                        description: "Shows the developer services the device's developer disk image offers, and with mount: true mounts or updates Xcode's disk image on it, as Xcode does when it connects. Device Hub's input and picture services come from Xcode 27's image.",
                        inputSchema: schema(["mount": b("Mount or update the disk image first. Default false.")])),
         ToolDefinition(name: "record_screen", title: "Record the screen",
-                       description: "Records a device's screen to an MP4 file on this Mac through Device Hub (devicectl capture screenrecording, Xcode 27), for any device whose disk image offers screen capture. Returns the file's path. Only the primary display can be recorded.",
+                       description: "Records a device's screen to an MP4 file on this Mac through Device Hub (devicectl capture screenrecording, Xcode 27). Where the device refuses that, as an iPhone on iOS 27.3 did over Wi-Fi, it records from screenshots instead, at about one frame a second, and says so. Returns the file's path. Only the primary display can be recorded.",
                        inputSchema: schema(["seconds": n("How long to record, 1 to 600. Default 10."),
                                             "path": s("Where to save the .mp4. Default ~/Movies/apple-device-mcp/<device> <time>.mp4.")])),
         ToolDefinition(name: "carplay", title: "CarPlay display",
@@ -490,7 +490,14 @@ public final class FleetTools: ToolProvider {
         }
         if device.devicePlatform.hasTouchScreen {
             if short == "press_button" { return await touchTools(for: device).call(name: "iphone_press_button", arguments: forward) }
-            return await touchTools(for: device).call(name: iphoneName, arguments: forward)
+            var r = await touchTools(for: device).call(name: iphoneName, arguments: forward)
+            if short == "control_status", !r.isError {
+                let rec = captureSubcommand(containing: "record")
+                r.content.append(.text(rec == nil
+                    ? "Screen recording: this Xcode's devicectl has no recording command, so record_screen records from screenshots (about one frame a second)."
+                    : "Screen recording: record_screen tries devicectl capture \(rec!) first; when the device refuses it, as iOS 27.3 did over Wi-Fi, it records from screenshots (about one frame a second)."))
+            }
+            return r
         }
         if Self.watchTakesTouch(device), Self.watchTouchTools.contains(short) {
             return await touchTools(for: device).call(name: iphoneName, arguments: forward)
@@ -858,8 +865,17 @@ public final class FleetTools: ToolProvider {
         let r = try devicectl.runAny(["device", "capture", sub, "--device", d.identifier, "--destination", path,
                                       "--duration", String(Int(seconds.rounded()))], timeout: seconds + 90, json: true)
         guard r.status == 0, FileManager.default.fileExists(atPath: path) else {
-            let subs = captureSubcommands()
-            throw ToolError("devicectl couldn't record \(d.name)'s screen with 'device capture \(sub)'\(subs.isEmpty ? "" : " (this Xcode's capture commands: \(subs.joined(separator: ", ")))"): \((r.stderr.isEmpty ? r.stdout : r.stderr).prefix(800))")
+            let why = String((r.stderr.isEmpty ? r.stdout : r.stderr).trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
+            do {
+                let made = try ScreenshotRecorder.record(seconds: seconds, to: path) {
+                    try ImageCodec.decode(try devicectl.screenshot(device: d))
+                }
+                let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+                return .text("\(d.name) has no screen recording through devicectl (\(why)), so I recorded \(Int(seconds)) s from \(made.frames) screenshots instead, about \(String(format: "%.1f", Double(made.frames) / seconds)) frames a second, to \(path) (\(size / 1024) KB, \(made.size.0)x\(made.size.1)).")
+            } catch {
+                let subs = captureSubcommands()
+                throw ToolError("devicectl couldn't record \(d.name)'s screen with 'device capture \(sub)'\(subs.isEmpty ? "" : " (this Xcode's capture commands: \(subs.joined(separator: ", ")))"): \(why). Recording from screenshots failed too: \(error)")
+            }
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
         return .text("Recorded \(Int(seconds)) s of \(d.name)'s screen to \(path) (\(size / 1024) KB).")

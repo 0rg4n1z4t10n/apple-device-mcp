@@ -199,7 +199,7 @@ public final class IPhoneTools: ToolProvider {
                            "y": num("Where to scroll, Y. Default screen center."),
                        ], required: ["direction"])),
         ToolDefinition(name: "iphone_type_text", title: "Type text",
-                       description: "Types text into the focused field on the iPhone. Tap the field first. Newlines press Return. Characters a US keyboard can't type (accents, emoji) go through the phone's clipboard, which replaces what was on it, and iOS may ask to allow pasting.",
+                       description: "Types text into the focused field on the iPhone. Tap the field first. Newlines press Return. Characters a US keyboard can't type (accents, emoji) go through the phone's clipboard, which replaces what was on it, and iOS may ask to allow pasting. With Smart Punctuation on, iOS turns straight quotes and dashes into curly quotes and long dashes as they are typed.",
                        inputSchema: schema([
                            "text": str("Text to type."),
                            "allow_paste": boolean("If iOS asks whether to allow pasting, tap Allow Paste. Default false: the question is reported instead."),
@@ -313,8 +313,7 @@ public final class IPhoneTools: ToolProvider {
     public func call(name: String, arguments: [String: JSONValue]) async -> ToolResult {
         let args = Args(arguments)
         var result = await run(name: name, args: args)
-        let defaultAfter = (name == "iphone_open_app")
-        let wantShot = ((try? args.bool("screenshot_after")) ?? nil) ?? defaultAfter
+        let wantShot = ((try? args.bool("screenshot_after")) ?? nil) ?? false
         if !result.isError, Self.actionTools.contains(name), wantShot {
             do {
                 let launching = ["iphone_open_app", "iphone_open_url", "iphone_spotlight"].contains(name)
@@ -791,9 +790,54 @@ public final class IPhoneTools: ToolProvider {
         return .text("Tapped \(e.type) '\(e.title ?? query)'.")
     }
 
+    static let acceptButtons = ["Allow", "OK", "Allow Paste", "Allow While Using App", "Allow Once", "Continue", "Open", "Delete", "Turn On", "Join", "Trust", "Allow Full Access", "Send", "Done", "Yes"]
+    static let dismissButtons = ["Don't Allow", "Don't Allow Paste", "Cancel", "Not Now", "Close", "Ask App Not to Track", "Later", "No", "Dismiss", "Ignore"]
+
+    /// An alert read from the screen with OCR, for when WebDriverAgent isn't there: buttons with
+    /// the usual alert labels, and the text above them in the middle of the screen.
+    static func alertOnScreen(_ items: [TextItem], height: Double) -> (text: String, buttons: [TextItem])? {
+        func norm(_ s: String) -> String { s.replacingOccurrences(of: "’", with: "'").trimmingCharacters(in: .whitespaces).lowercased() }
+        let labels = Set((acceptButtons + dismissButtons).map(norm))
+        let buttons = items.filter { labels.contains(norm($0.text)) && $0.box.midY > height * 0.2 && $0.box.midY < height * 0.95 }
+        guard !buttons.isEmpty, let top = buttons.map(\.box.y).min() else { return nil }
+        let body = items.filter { !buttons.contains($0) && $0.box.midY < top && $0.box.midY > top - height * 0.35 }
+            .sorted { $0.box.y < $1.box.y }.map(\.text)
+        return (body.joined(separator: " "), buttons)
+    }
+
+    func alertFromScreen(_ args: Args, action: String, why: String) async throws -> ToolResult {
+        let capture = try await driver.capture()
+        let (w, h) = ImageSizing.outputSize(points: capture.size, scale: config.defaultScale, maxDimension: config.maxDimension)
+        let sp = Size(width: Double(w), height: Double(h))
+        let items = try TextRecognizer.recognize(capture.image, space: sp)
+        space = sp
+        let caveat = "Read from the screen (WebDriverAgent isn't available: \(why.prefix(120))), so a regular button with an alert-like label can be taken for an alert."
+        guard let found = Self.alertOnScreen(items, height: sp.height) else { return .text("No alert seen on the screen. \(caveat)") }
+        let names = found.buttons.map(\.text)
+        switch action {
+        case "read":
+            return .text(JSONValue.object(["text": .string(found.text), "buttons": .array(names.map { .string($0) }), "source": .string(caveat)]).jsonString())
+        case "accept", "dismiss":
+            let wanted = try args.string("button")
+            let pool = action == "accept" ? Self.acceptButtons : Self.dismissButtons
+            func norm(_ s: String) -> String { s.replacingOccurrences(of: "’", with: "'").lowercased() }
+            let pick = wanted.flatMap { w in found.buttons.first { norm($0.text) == norm(w) } }
+                ?? (wanted == nil ? found.buttons.first { b in pool.contains { norm($0) == norm(b.text) } } : nil)
+            guard let pick else {
+                throw ToolError("Couldn't find \(wanted.map { "'\($0)'" } ?? "a button to \(action) with") on the alert. Buttons seen: \(names.joined(separator: ", ")).")
+            }
+            let p = try CoordinateMapper.map(Point(x: pick.box.midX, y: pick.box.midY), from: sp, into: Box(x: 0, y: 0, width: 1, height: 1))
+            try await driver.tap(at: p, count: 1)
+            return .text("Tapped '\(pick.text)' on the alert '\(found.text)'. \(caveat)")
+        default:
+            throw ToolError("action must be read, accept or dismiss.")
+        }
+    }
+
     func alert(_ args: Args) async throws -> ToolResult {
-        let n = try await native()
         let action = (try args.string("action") ?? "read").lowercased()
+        let n: NativeControl
+        do { n = try await native() } catch { return try await alertFromScreen(args, action: action, why: String(describing: error)) }
         guard let current = try await n.alert() else { return .text("No alert is showing.") }
         switch action {
         case "read":

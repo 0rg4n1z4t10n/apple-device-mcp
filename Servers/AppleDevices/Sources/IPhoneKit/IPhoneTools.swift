@@ -626,7 +626,8 @@ public final class IPhoneTools: ToolProvider {
     func typeText(_ args: Args) async throws -> ToolResult {
         guard let text = try args.string("text") else { throw ToolError("Missing required argument 'text'.") }
         let untypeable = Array(Set(text.filter { HIDKeyboard.usage(for: $0) == nil }))
-        let viaClipboard = !untypeable.isEmpty && (try? await activeDriver()) is CoreDeviceDriver
+        let active = untypeable.isEmpty ? nil : try? await activeDriver()
+        let viaClipboard = active is CoreDeviceDriver
         try await driver.typeText(text)
         var note = ""
         if viaClipboard {

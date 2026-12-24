@@ -199,13 +199,14 @@ public final class IPhoneTools: ToolProvider {
                            "y": num("Where to scroll, Y. Default screen center."),
                        ], required: ["direction"])),
         ToolDefinition(name: "iphone_type_text", title: "Type text",
-                       description: "Types text into the focused field on the iPhone. Tap the field first. Newlines press Return.",
+                       description: "Types text into the focused field on the iPhone. Tap the field first. Newlines press Return. Characters a US keyboard can't type (accents, emoji) go through the phone's clipboard, which replaces what was on it, and iOS may ask to allow pasting.",
                        inputSchema: schema([
                            "text": str("Text to type."),
+                           "allow_paste": boolean("If iOS asks whether to allow pasting, tap Allow Paste. Default false: the question is reported instead."),
                            "submit": boolean("Press Return after typing. Default false."),
                        ], required: ["text"])),
         ToolDefinition(name: "iphone_press_key", title: "Press key",
-                       description: "Presses a key: return, tab, space, delete, forward_delete, escape, up, down, left, right, home, end, page_up, page_down, optionally with modifiers.",
+                       description: "Presses a key: a single character (a letter, digit or symbol, so cmd+w, cmd+a or cmd+c work with modifiers) or return, tab, space, delete, forward_delete, escape, up, down, left, right, home, end, page_up, page_down, optionally with modifiers.",
                        inputSchema: schema([
                            "key": str("Key name."),
                            "modifiers": ["type": "array", "items": ["type": "string", "enum": ["cmd", "shift", "option", "control"]], "description": "Modifier keys to hold."],
@@ -341,18 +342,13 @@ public final class IPhoneTools: ToolProvider {
             case "iphone_scroll": return try await scroll(args)
             case "iphone_type_text": return try await typeText(args)
             case "iphone_press_key": return try await pressKey(args)
-            case "iphone_home":
-                try await driver.goHome()
-                return .text("Went to the Home Screen.")
+            case "iphone_home": return try await goHomeChecked()
             case "iphone_app_switcher":
-                try await driver.appSwitcher()
-                return .text("Opened the App Switcher.")
+                return try await expectChange("the App Switcher", done: "Opened the App Switcher.") { try await self.driver.appSwitcher() }
             case "iphone_spotlight":
-                try await driver.spotlight()
-                return .text("Opened Spotlight. Type with iphone_type_text.")
+                return try await expectChange("Spotlight", done: "Opened Spotlight. Type with type_text.") { try await self.driver.spotlight() }
             case "iphone_control_center":
-                try await driver.controlCenter()
-                return .text("Opened Control Center.")
+                return try await expectChange("Control Center", done: "Opened Control Center.") { try await self.driver.controlCenter() }
             case "iphone_open_app": return try await openApp(args)
             case "iphone_list_apps": return try await listApps(args)
             case "iphone_list_devices": return try await listDevices()
@@ -546,42 +542,128 @@ public final class IPhoneTools: ToolProvider {
         }
         let s = try await currentSpace()
         let horizontal = (dir == .left || dir == .right)
-        let amount = try args.double("amount") ?? (horizontal ? s.width : s.height) * 0.5
-        let center = Point(x: try args.double("x") ?? s.width / 2, y: try args.double("y") ?? s.height / 2)
         let limit = horizontal ? s.width : s.height
+        let amount = try args.double("amount") ?? limit * 0.5
+        let center = Point(x: try args.double("x") ?? s.width / 2, y: try args.double("y") ?? s.height / 2)
         let total = min(max(amount, 10), limit * 5)
         let chunk = limit * 0.4
-        let count = max(1, Int((total / chunk).rounded(.up)))
-        let each = total / Double(count)
+        let slop = s.width * 0.03
+        let sign: Double = (dir == .down || dir == .right) ? 1 : -1
         let mid = Point(x: min(max(center.x, s.width * 0.2), s.width * 0.8), y: min(max(center.y, s.height * 0.3), s.height * 0.7))
-        let (from, to) = dir.drag(center: mid, distance: each)
         func clamp(_ p: Point) -> Point { Point(x: min(max(p.x, 1), s.width - 1), y: min(max(p.y, 1), s.height - 1)) }
-        let a = try CoordinateMapper.map(clamp(from), from: s, into: Box(x: 0, y: 0, width: 1, height: 1))
-        let b = try CoordinateMapper.map(clamp(to), from: s, into: Box(x: 0, y: 0, width: 1, height: 1))
-        for i in 0..<count {
-            if i > 0 { try await Task.sleep(nanoseconds: 150_000_000) }
+        func meter() async -> ScrollMeter? { (try? await driver.capture()).flatMap { ScrollMeter($0.image) } }
+
+        var before = await meter()
+        var moved = 0.0, drags = 0, estimated = false, stalled = false
+        while drags < 10, total - moved > max(6, total * 0.08) {
+            let each = min(chunk, total - moved + slop)
+            let (from, to) = dir.drag(center: mid, distance: each)
+            let a = try CoordinateMapper.map(clamp(from), from: s, into: Box(x: 0, y: 0, width: 1, height: 1))
+            let b = try CoordinateMapper.map(clamp(to), from: s, into: Box(x: 0, y: 0, width: 1, height: 1))
             try await driver.scrollDrag(from: a, to: b)
+            drags += 1
+            let after = await meter()
+            guard let prev = before, let now = after, let f = now.shift(from: prev, horizontal: horizontal) else {
+                moved += max(0, each - slop)
+                estimated = true
+                before = after
+                continue
+            }
+            before = now
+            let px = f * limit * sign
+            if px < max(3, each * 0.1) {
+                stalled = true
+                break
+            }
+            moved += px
         }
-        return .text("Scrolled \(dir.rawValue) by about \(Self.fmt(total)) px\(count > 1 ? " in \(count) drags" : "").")
+        let asked = Self.fmt(total)
+        if moved < 3 && stalled {
+            return .text("Nothing moved when scrolling \(dir.rawValue): this part of the screen may not scroll, or the list is already at its end.")
+        }
+        var said = "Scrolled \(dir.rawValue) by about \(Self.fmt(moved)) px of the \(asked) asked\(drags > 1 ? ", in \(drags) drags" : "")."
+        if stalled { said += " It stopped moving, so the list most likely reached its end." }
+        if estimated { said += " Part of the distance is estimated, since the screenshots didn't show how far the content moved." }
+        return .text(said)
+    }
+
+    func thumbNow() async -> Thumbnail? { (try? await driver.capture()).flatMap { Thumbnail($0.image) } }
+
+    /// Runs an action that should change the screen, tries it once more if the screen stayed the
+    /// same, and says so if it still didn't change.
+    func expectChange(_ what: String, done: String, _ action: () async throws -> Void) async throws -> ToolResult {
+        let before = await thumbNow()
+        try await action()
+        guard let before else { return .text(done + " (I couldn't take a screenshot to check.)") }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        if let after = await thumbNow(), after.difference(to: before) >= 0.03 { return .text(done) }
+        try await action()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        if let after = await thumbNow(), after.difference(to: before) >= 0.03 { return .text(done + " It took a second try.") }
+        return .error("The screen didn't change after two tries, so \(what) most likely didn't open. Take a screenshot to see what's in front; a prompt or sheet may be in the way.")
+    }
+
+    /// Presses Home until a further press changes nothing: from Control Center, the App Switcher
+    /// or a sheet, the first press only closes that.
+    func goHomeChecked() async throws -> ToolResult {
+        try await driver.goHome()
+        try await Task.sleep(nanoseconds: 900_000_000)
+        guard var last = await thumbNow() else { return .text("Pressed Home. (I couldn't take a screenshot to check that the Home Screen is showing.)") }
+        for presses in 2...4 {
+            try await driver.goHome()
+            try await Task.sleep(nanoseconds: 900_000_000)
+            guard let now = await thumbNow() else { return .text("Pressed Home \(presses) times. (I couldn't take a screenshot to check the last one.)") }
+            if now.difference(to: last) < 0.05 {
+                return .text(presses == 2 ? "On the Home Screen: a second press of Home changed nothing." : "On the Home Screen after \(presses - 1) presses of Home (the first ones closed what was open); one more changed nothing.")
+            }
+            last = now
+        }
+        return .error("Pressed Home 4 times and the screen kept changing, so I can't confirm the Home Screen is showing. Take a screenshot.")
     }
 
     // MARK: Keyboard
 
     func typeText(_ args: Args) async throws -> ToolResult {
         guard let text = try args.string("text") else { throw ToolError("Missing required argument 'text'.") }
+        let untypeable = Array(Set(text.filter { HIDKeyboard.usage(for: $0) == nil }))
+        let viaClipboard = !untypeable.isEmpty && (try? await activeDriver()) is CoreDeviceDriver
         try await driver.typeText(text)
+        var note = ""
+        if viaClipboard {
+            try await Task.sleep(nanoseconds: 900_000_000)
+            if let capture = try? await driver.capture() {
+                let (w, h) = ImageSizing.outputSize(points: capture.size, scale: config.defaultScale, maxDimension: config.maxDimension)
+                let sp = Size(width: Double(w), height: Double(h))
+                let items = (try? TextRecognizer.recognize(capture.image, space: sp)) ?? []
+                if let allow = TextRecognizer.match("Allow Paste", in: items, index: 0) {
+                    guard try args.bool("allow_paste") ?? false else {
+                        space = sp
+                        return .error("Nothing was typed yet: iOS is asking whether to allow pasting. Characters a US keyboard can't type (\(String(untypeable.prefix(10)))) go through the phone's clipboard, which this replaced. Tap \"Allow Paste\" (tap_text) to finish, or call type_text with allow_paste true next time. In the app's settings, Paste from Other Apps set to Allow stops the question.")
+                    }
+                    let p = try CoordinateMapper.map(Point(x: allow.box.midX, y: allow.box.midY), from: sp, into: Box(x: 0, y: 0, width: 1, height: 1))
+                    try await driver.tap(at: p, count: 1)
+                    note = " iOS asked to allow pasting, and I tapped Allow Paste."
+                }
+            }
+            note += " The text went through the phone's clipboard (for \(String(untypeable.prefix(10)))), so what was on it before is gone."
+        }
         if try args.bool("submit") ?? false {
             try await driver.press(.return, modifiers: [])
         }
-        return .text("Typed \(text.count) characters.")
+        return .text("Typed \(text.count) characters.\(note)")
     }
 
     func pressKey(_ args: Args) async throws -> ToolResult {
         let keyName = try args.requireString("key")
-        guard let key = NamedKey.parse(keyName) else {
-            throw ToolError("Unknown key '\(keyName)'. Use one of: \(NamedKey.allCases.map(\.rawValue).joined(separator: ", ")).")
-        }
         let mods = try Modifiers.parse(try args.strings("modifiers"))
+        guard let key = NamedKey.parse(keyName) else {
+            if keyName.count == 1, let c = keyName.first {
+                try await driver.pressCharacter(c, modifiers: mods)
+                let names = try args.strings("modifiers")
+                return .text("Pressed \((names + [keyName]).joined(separator: "+")).")
+            }
+            throw ToolError("Unknown key '\(keyName)'. Use a single character (with modifiers for shortcuts such as cmd+w) or one of: \(NamedKey.allCases.map(\.rawValue).joined(separator: ", ")).")
+        }
         try await driver.press(key, modifiers: mods)
         return .text("Pressed \(key.rawValue).")
     }

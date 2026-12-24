@@ -246,14 +246,16 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
             try await pause(min(0.1, max(0, duration - Date().timeIntervalSince(start))))
             try digitizer(p, .move)
         }
-        try release(p)
+        try release(p, again: true)
         try await pause(0.2)
     }
 
-    /// Lifts the finger, and sends the lift once more a moment later: a dropped lift leaves the
-    /// touch held, and every later tap is then ignored.
-    func release(_ p: Point, edge: UInt64 = 0) throws {
+    /// Lifts the finger. After a long hold the lift is sent once more a moment later: a dropped
+    /// lift leaves the touch held, and every later tap is then ignored. A repeated lift after a
+    /// moving gesture can land as a second tap on whatever slid under the finger, so those send one.
+    func release(_ p: Point, edge: UInt64 = 0, again: Bool = false) throws {
         try digitizer(p, .end, edge: edge)
+        guard again else { return }
         Thread.sleep(forTimeInterval: 0.05)
         try? digitizer(p, .end, edge: edge)
     }
@@ -262,14 +264,23 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
         try await gesture(from: a, to: b, duration: duration, hold: hold, edge: 0)
     }
 
-    /// On iOS 27 a Device Hub drag moved lists about 1.5 times its length (400 px asked, about
-    /// 607 moved on an iPhone 14 Pro), so the drag is shortened by that much.
-    static let scrollTravel = 0.66
-
+    /// Slows to a stop and holds still before lifting, so the list doesn't keep gliding.
     public func scrollDrag(from a: Point, to b: Point) async throws {
-        let t = Self.scrollTravel
-        let end = Point(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-        try await gesture(from: a, to: end, duration: 0.6, hold: 0.05, edge: 0, endHold: 0.25)
+        let steps = 40
+        try digitizer(a, .start)
+        try await pause(0.05)
+        for i in 1...steps {
+            let t = Double(i) / Double(steps)
+            let e = 1 - (1 - t) * (1 - t)
+            try digitizer(Point(x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e), .move)
+            try await pause(0.7 / Double(steps))
+        }
+        for _ in 0..<6 {
+            try await pause(0.05)
+            try digitizer(b, .move)
+        }
+        try release(b)
+        try await pause(0.3)
     }
 
     func gesture(from a: Point, to b: Point, duration: Double, hold: Double, edge: UInt64, endHold: Double = 0) async throws {
@@ -303,6 +314,16 @@ public final class CoreDeviceDriver: PhoneDriver, ButtonControl, AppControl {
         try devicectl.copyToPasteboard(text, device: d)
         try await pause(0.2)
         try await keyPress(0x19, modifiers: [HIDKeyboard.leftCommand])
+    }
+
+    public func pressCharacter(_ c: Character, modifiers: Modifiers) async throws {
+        let lower = Character(c.lowercased())
+        guard let (usage, shift) = HIDKeyboard.usage(for: c) ?? HIDKeyboard.usage(for: lower) else {
+            throw ToolError("\(c) isn't a key on a US keyboard.")
+        }
+        var mods = HIDKeyboard.modifierUsages(modifiers)
+        if shift, !mods.contains(HIDKeyboard.leftShift) { mods.append(HIDKeyboard.leftShift) }
+        try await keyPress(usage, modifiers: mods)
     }
 
     public func press(_ key: NamedKey, modifiers: Modifiers) async throws {

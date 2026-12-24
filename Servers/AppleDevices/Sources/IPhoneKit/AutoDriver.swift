@@ -139,6 +139,7 @@ public final class NativeDriver: PhoneDriver {
     }
     public func typeText(_ text: String) async throws { try await with { try await $0.typeText(text) } }
     public func press(_ key: NamedKey, modifiers: Modifiers) async throws { try await with { try await $0.press(key, modifiers: modifiers) } }
+    public func pressCharacter(_ c: Character, modifiers: Modifiers) async throws { try await with { try await $0.pressCharacter(c, modifiers: modifiers) } }
     public func goHome() async throws { try await with { try await $0.goHome() } }
     public func appSwitcher() async throws { try await with { try await $0.appSwitcher() } }
     public func spotlight() async throws { try await with { try await $0.spotlight() } }
@@ -271,6 +272,7 @@ public final class SmartDriver: PhoneDriver {
     }
     public func typeText(_ text: String) async throws { try await with { try await $0.typeText(text) } }
     public func press(_ key: NamedKey, modifiers: Modifiers) async throws { try await with { try await $0.press(key, modifiers: modifiers) } }
+    public func pressCharacter(_ c: Character, modifiers: Modifiers) async throws { try await with { try await $0.pressCharacter(c, modifiers: modifiers) } }
     public func goHome() async throws { try await with { try await $0.goHome() } }
     public func appSwitcher() async throws { try await with { try await $0.appSwitcher() } }
     public func spotlight() async throws { try await with { try await $0.spotlight() } }

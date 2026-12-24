@@ -26,6 +26,7 @@ public protocol PhoneDriver: AnyObject {
     func scrollDrag(from a: Point, to b: Point) async throws
     func typeText(_ text: String) async throws
     func press(_ key: NamedKey, modifiers: Modifiers) async throws
+    func pressCharacter(_ c: Character, modifiers: Modifiers) async throws
     func goHome() async throws
     func appSwitcher() async throws
     func spotlight() async throws
@@ -35,6 +36,11 @@ public protocol PhoneDriver: AnyObject {
 }
 
 extension PhoneDriver {
+    public func pressCharacter(_ c: Character, modifiers: Modifiers) async throws {
+        guard modifiers.isEmpty else { throw ToolError("This route can't press letter keys with modifiers; Device Hub (iOS 27) can.") }
+        try await typeText(String(c))
+    }
+
     public func scrollDrag(from a: Point, to b: Point) async throws {
         try await drag(from: a, to: b, duration: 0.6, hold: 0.05)
     }

@@ -460,4 +460,25 @@ final class SetupTests: XCTestCase {
     func testIOS26TriesDeviceHub() {
         XCTAssertEqual(CoreDeviceDriver.majorVersion("26.5.2"), 26)
     }
+
+    func testScrollMeterMeasuresShift() {
+        let w = ScrollMeter.width, h = 160
+        var rng = SystemRandomNumberGenerator()
+        let tall = (0..<(h + 80)).map { _ in (0..<w).map { _ in UInt8.random(in: 0...255, using: &rng) } }
+        func frame(_ offset: Int) -> ScrollMeter {
+            var px: [UInt8] = []
+            for y in 0..<h {
+                if y < h / 8 || y >= h - h / 8 { px += [UInt8](repeating: 40, count: w) } else { px += tall[y + offset] }
+            }
+            return ScrollMeter(pixels: px, w: w, h: h)
+        }
+        let before = frame(10)
+        XCTAssertEqual(frame(10).shift(from: before, horizontal: false), 0)
+        let down = frame(40).shift(from: before, horizontal: false) ?? -1
+        XCTAssertEqual(down * Double(h), 30, accuracy: 0.6)
+        let up = frame(0).shift(from: before, horizontal: false) ?? 1
+        XCTAssertEqual(up * Double(h), -10, accuracy: 0.6)
+        let other = ScrollMeter(pixels: (0..<(w * h)).map { _ in UInt8.random(in: 0...255, using: &rng) }, w: w, h: h)
+        XCTAssertNil(other.shift(from: before, horizontal: false))
+    }
 }

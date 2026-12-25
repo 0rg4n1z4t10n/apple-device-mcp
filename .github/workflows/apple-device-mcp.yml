@@ -205,6 +205,7 @@ jobs:
           lipo -create -output "$RUNNER_TEMP/apple-device-tunnel" "$RUNNER_TEMP/tunnel/arm64" "$RUNNER_TEMP/tunnel/amd64"
           TUNNEL_BIN="$RUNNER_TEMP/apple-device-tunnel" TUNNEL_NOTICES="$RUNNER_TEMP/tunnel/apple-device-tunnel-THIRD-PARTY.txt" \
             scripts/build-pkg.sh "${{ needs.version.outputs.version }}" "$RUNNER_TEMP/dist" "$(ls "$RUNNER_TEMP"/appletv/appletv-mcp-*-macos-*.tar.gz | head -1)"
+          cp "$RUNNER_TEMP"/appletv/gpl-sources/*.tar.gz "$RUNNER_TEMP/dist/"
 
       - name: Install package and smoke test
         run: |

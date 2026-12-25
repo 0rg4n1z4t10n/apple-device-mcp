@@ -107,6 +107,7 @@ jobs:
                    "apple-device-tunnel-${{ steps.version.outputs.version }}-linux-arm64.tar.gz"; do
             test -f "dist/$f" || { echo "::error::missing $f"; exit 1; }
           done
+          ls dist/pymobiledevice3-*.tar.gz dist/pmd_pytcp-*.tar.gz dist/pmd_net_addr-*.tar.gz
 
       - name: Add missing files to the existing release
         if: steps.version.outputs.exists == 'true'

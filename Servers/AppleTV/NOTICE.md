@@ -18,8 +18,9 @@ The helper folder holds three programs:
 pmd-pytcp and pmd-net-addr (GPL-3.0-or-later). The Apache License 2.0 is compatible with GPL
 version 3, so the built program is distributed under GPL-3.0-or-later as a whole.
 `GPL-SOURCES.txt`, written at build time, gives the exact versions and where their Corresponding
-Source is: this repository at the release's tag, and each GPL library's source distribution on
-PyPI. The build script is `Servers/AppleTV/packaging`.
+Source is: this repository at the release's tag, and each GPL library's source distribution,
+attached to the GitHub release the package came from and also on PyPI. The build script is
+`Servers/AppleTV/packaging`.
 
 `appletv-mcp`, and the `apple-device-mcp` server in the main package, are separate programs: they
 start `atv-devtools` as its own process and exchange plain JSON messages over stdin and stdout,

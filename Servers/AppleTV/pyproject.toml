@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "MCP server that controls and sees an Apple TV from a Mac"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT (appletv_mcp); GPL-3.0-or-later (atv_devtools helper)" }
+license = { text = "Apache-2.0 (all source here); the built atv-devtools helper includes pymobiledevice3 and is distributed under GPL-3.0-or-later" }
 dependencies = [
   "mcp>=2.4,<3",
   "pyatv==0.18.0",  # patched by scripts/patch_pyatv.py for play_url on tvOS 26.2+

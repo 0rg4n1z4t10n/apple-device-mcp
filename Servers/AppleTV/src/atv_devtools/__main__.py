@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """JSON-lines RPC over stdin/stdout.
 
 Request:  {"id": 1, "method": "screenshot", "params": {}}
@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     if "--selftest" in argv:
         return selftest()
     if "--version" in argv:
-        print("atv-devtools (GPL-3.0-or-later; uses pymobiledevice3)")
+        print("atv-devtools (GPL-3.0-or-later as built, since it includes pymobiledevice3; its own source is Apache-2.0)")
         return 0
     asyncio.run(serve())
     return 0

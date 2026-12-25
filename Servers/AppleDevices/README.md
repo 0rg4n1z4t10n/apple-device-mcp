@@ -155,3 +155,8 @@ tooling runs through uv). Releases run it when VERSION changes on master.
 The CoreDevice wire format, the picture-stream start sequence and the tunnel keep-alive come from
 [ipb](https://github.com/ipbtools/ipb) (MIT); message shapes are documented by pymobiledevice3.
 The implementation here is independent.
+
+## License
+
+Apache-2.0, see [LICENSE](../../LICENSE) and [NOTICE.md](../../NOTICE.md). The package installs
+both in `/usr/local/share/doc/apple-device-mcp`, with the notices of the tunnel's Go libraries.

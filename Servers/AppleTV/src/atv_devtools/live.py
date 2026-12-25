@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Live picture through Device Hub's display service (tvOS/iOS 27+).
 
 pymobiledevice3's VncStreamServer already starts the device's RTP/HEVC screen stream

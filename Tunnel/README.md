@@ -99,3 +99,8 @@ key, or have it use its OIDC token if you add an `allow-github` rule. `action.ym
 go test ./...                  # host, clients, front doors, stand-in devicectl, usbmuxd, OIDC issuer and relay
 scripts/build.sh 0.0.1 dist    # universal macOS binary (lipo on macOS) and Linux tarballs
 ```
+
+## License
+
+Apache-2.0, see [LICENSE](../LICENSE). Release builds carry the licenses of the Go libraries the
+binary is built from in `apple-device-tunnel-THIRD-PARTY.txt`.

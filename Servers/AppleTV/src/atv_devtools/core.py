@@ -1,7 +1,6 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
-# atv-devtools is a separate program from appletv-mcp. It links pymobiledevice3
-# (GPL-3.0-or-later) and is therefore licensed GPL-3.0-or-later. appletv-mcp talks
-# to it only over stdin/stdout, as a separate process.
+# SPDX-License-Identifier: Apache-2.0
+# This source is Apache-2.0. The built atv-devtools program includes pymobiledevice3
+# (GPL-3.0-or-later), so it is distributed as a whole under GPL-3.0-or-later; see NOTICE.md.
 """Developer-tools layer: what Xcode's Device Hub does with a paired Apple TV.
 
 Built on pymobiledevice3 (https://github.com/doronz88/pymobiledevice3). It reaches

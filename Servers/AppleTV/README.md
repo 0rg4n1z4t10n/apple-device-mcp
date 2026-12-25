@@ -149,3 +149,8 @@ uv venv && uv pip install -e ".[test]"
 uv run --no-sync pytest
 packaging/build_pkg.sh   # macOS: builds the .pkg into build/out
 ```
+
+## License
+
+Apache-2.0, see [LICENSE](../../LICENSE). The built `atv-devtools` helper includes pymobiledevice3
+and is distributed under GPL-3.0-or-later; [NOTICE.md](NOTICE.md) has the details.

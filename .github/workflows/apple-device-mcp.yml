@@ -73,8 +73,9 @@ jobs:
           tunnel=$(has '^Tunnel/')
           wda=$(has '^Servers/AppleDevices/scripts/(build|resign)-wda\.sh$')
           code=$(has '^Servers/AppleDevices/(Sources|Tests|CameraHelper|Package\.(swift|resolved)|scripts/)')
+          notices=$(has '^(LICENSE|NOTICE\.md)$')
           # The package holds the server, the Apple TV helper and the tunnel: any of them rebuilds it.
-          server=false; { [ "$code" = true ] || [ "$appletv" = true ] || [ "$tunnel" = true ]; } && server=true
+          server=false; { [ "$code" = true ] || [ "$appletv" = true ] || [ "$tunnel" = true ] || [ "$notices" = true ]; } && server=true
           # Simulator checks exercise the server's own code and scripts.
           sims=$code
           printf 'server=%s\nappletv=%s\nwda=%s\ntunnel=%s\nsims=%s\n' "$server" "$appletv" "$wda" "$tunnel" "$sims" | tee -a "$GITHUB_OUTPUT"
@@ -130,6 +131,7 @@ jobs:
           ls -lR "$RUNNER_TEMP/tunnel"
           tar -xzf "$RUNNER_TEMP/tunnel/apple-device-tunnel-${{ needs.version.outputs.version }}-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
           test "$("$RUNNER_TEMP/apple-device-tunnel" --version)" = "${{ needs.version.outputs.version }}"
+          test -s "$RUNNER_TEMP/apple-device-tunnel-THIRD-PARTY.txt" && test -s "$RUNNER_TEMP/LICENSE"
       - name: Upload macOS slices
         uses: actions/upload-artifact@v4
         with:
@@ -177,7 +179,7 @@ jobs:
         run: |
           ls -l "$RUNNER_TEMP/appletv" "$RUNNER_TEMP/tunnel"
           lipo -create -output "$RUNNER_TEMP/apple-device-tunnel" "$RUNNER_TEMP/tunnel/arm64" "$RUNNER_TEMP/tunnel/amd64"
-          TUNNEL_BIN="$RUNNER_TEMP/apple-device-tunnel" \
+          TUNNEL_BIN="$RUNNER_TEMP/apple-device-tunnel" TUNNEL_NOTICES="$RUNNER_TEMP/tunnel/apple-device-tunnel-THIRD-PARTY.txt" \
             scripts/build-pkg.sh "${{ needs.version.outputs.version }}" "$RUNNER_TEMP/dist" "$(ls "$RUNNER_TEMP"/appletv/appletv-mcp-*-macos-*.tar.gz | head -1)"
 
       - name: Install package and smoke test
@@ -188,6 +190,10 @@ jobs:
           /usr/local/bin/apple-device-mcp --help | head -5
           test "$(/usr/local/bin/apple-device-tunnel --version)" = "${{ needs.version.outputs.version }}"
           lipo -info /usr/local/bin/apple-device-tunnel
+          grep -q "Apache License" /usr/local/share/doc/apple-device-mcp/LICENSE
+          grep -q "hashicorp/yamux" /usr/local/share/doc/apple-device-mcp/apple-device-tunnel-THIRD-PARTY.txt
+          test -s /usr/local/lib/apple-device-mcp/appletv/licenses/GPL-3.0.txt
+          test -s /usr/local/lib/apple-device-mcp/appletv/licenses/GPL-SOURCES.txt
           /usr/local/bin/apple-device-mcp doctor || true
           APPLETV_HELPER_EXPECTED=$([ "$(uname -m)" = arm64 ] && echo 1 || echo 0) python3 scripts/smoke_test.py /usr/local/bin/apple-device-mcp
           # The helper keeps its state in the server's own folder, never ~/.pyatv.conf or ~/.pymobiledevice3.

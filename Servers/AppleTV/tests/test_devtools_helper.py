@@ -1,4 +1,4 @@
-"""The GPL helper runs as its own process; the MCP server never imports pymobiledevice3."""
+"""The helper that includes pymobiledevice3 runs as its own process; the MCP server never imports it."""
 
 import os
 import subprocess

@@ -4,7 +4,7 @@ import MCPKit
 
 /// Another MCP server run as a child process over stdio, whose tools this server offers under a
 /// prefix. Used for the Apple TV helper (Remote protocol through pyatv, QuickTime-style wireless
-/// capture, and the developer tunnel through pymobiledevice3), which is Python and GPL-separated.
+/// capture, and the developer tunnel through pymobiledevice3), which is Python and runs as separate processes.
 public final class ChildMCP {
     public let executable: String
     public let prefix: String

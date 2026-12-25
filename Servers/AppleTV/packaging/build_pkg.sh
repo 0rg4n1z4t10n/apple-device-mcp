@@ -25,10 +25,25 @@ cp "$HELPER_BIN" "$APP/atv-capture"
 
 echo "== Licenses"
 mkdir -p "$APP/licenses"
-cp "$SERVER/LICENSE" "$APP/licenses/appletv-mcp-MIT.txt"
+cp "$REPO/LICENSE" "$APP/licenses/LICENSE-Apache-2.0.txt"
 cp "$SERVER/NOTICE.md" "$APP/licenses/NOTICE.md"
 PMD_LICENSE="$(python -c 'import importlib.metadata as m; d=m.distribution("pymobiledevice3"); fs=[f for f in (d.files or []) if "LICENSE" in f.name.upper()]; print(d.locate_file(fs[0]) if fs else "")')"
-[ -n "$PMD_LICENSE" ] && cp "$PMD_LICENSE" "$APP/licenses/pymobiledevice3-GPL-3.0.txt"
+test -n "$PMD_LICENSE"
+cp "$PMD_LICENSE" "$APP/licenses/GPL-3.0.txt"
+python - "$VERSION" > "$APP/licenses/GPL-SOURCES.txt" <<'PY'
+import importlib.metadata as m, sys
+print("Corresponding Source for atv-devtools, distributed under GPL-3.0-or-later:")
+print(f"- atv_devtools (Apache-2.0): https://github.com/0rg4n1z4t10n/apple-device-mcp/tree/v{sys.argv[1]}/Servers/AppleTV")
+for name in ("pymobiledevice3", "pmd-pytcp", "pmd-net-addr"):
+    try:
+        d = m.distribution(name)
+    except m.PackageNotFoundError:
+        continue
+    lic = d.metadata.get("License-Expression") or d.metadata.get("License") or "see its metadata"
+    print(f"- {name} {d.version} ({lic}): https://pypi.org/project/{name}/{d.version}/#files")
+print("The build script is Servers/AppleTV/packaging in the same repository.")
+PY
+cat "$APP/licenses/GPL-SOURCES.txt"
 PYATV_LICENSE="$(python -c 'import importlib.metadata as m; d=m.distribution("pyatv"); fs=[f for f in (d.files or []) if "LICENSE" in f.name.upper()]; print(d.locate_file(fs[0]) if fs else "")')"
 [ -n "$PYATV_LICENSE" ] && cp "$PYATV_LICENSE" "$APP/licenses/pyatv-MIT.txt"
 

@@ -1,7 +1,7 @@
 """Client for the atv-devtools helper process (Xcode route: screenshots and recording).
 
 The helper is a separate program because it uses pymobiledevice3, which is
-GPL-licensed; this server talks to it only over stdin/stdout JSON lines.
+distributed under GPL-3.0-or-later; this server talks to it only over stdin/stdout JSON lines.
 """
 
 from __future__ import annotations

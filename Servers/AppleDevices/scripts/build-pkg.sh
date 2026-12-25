@@ -7,7 +7,10 @@
 #   /usr/local/lib/apple-device-mcp/AppleDeviceCamera.app  Continuity Camera (iPhone camera and mic)
 #   /usr/local/lib/apple-device-mcp/appletv/   the Apple TV helper (self-contained, from the
 #                                              Apple TV build's appletv-mcp-*-macos-arm64.tar.gz)
-# and OUTPUT_DIR/apple-device-mcp-VERSION-macos-universal.zip (the bare server binary). Unsigned.
+#   /usr/local/share/doc/apple-device-mcp/     LICENSE, NOTICE.md and, with TUNNEL_NOTICES, the
+#                                              tunnel's third-party licenses
+# and OUTPUT_DIR/apple-device-mcp-VERSION-macos-universal.zip (the server binary, LICENSE and
+# NOTICE.md). Unsigned.
 set -euo pipefail
 
 VERSION="${1:?usage: build-pkg.sh VERSION OUTPUT_DIR [APPLETV_HELPER_TARBALL]}"
@@ -74,12 +77,25 @@ else
   echo "warning: no Apple TV helper given; the package will have no appletv_* tools" >&2
 fi
 
+DOC="$ROOT/usr/local/share/doc/apple-device-mcp"
+mkdir -p "$DOC"
+cp "$HERE/../../LICENSE" "$HERE/../../NOTICE.md" "$DOC/"
+if [ -n "${TUNNEL_NOTICES:-}" ]; then
+  cp "$TUNNEL_NOTICES" "$DOC/apple-device-tunnel-THIRD-PARTY.txt"
+elif [ -n "${TUNNEL_BIN:-}" ]; then
+  echo "TUNNEL_BIN given without TUNNEL_NOTICES: the tunnel's third-party licenses must ship with it" >&2
+  exit 1
+fi
+
 pkgbuild --root "$ROOT" \
   --identifier "io.github.0rg4n1z4t10n.apple-device-mcp" \
   --version "$VERSION" \
   --install-location / \
   "$OUT/apple-device-mcp-$VERSION.pkg"
 
-(cd "$ROOT/usr/local/bin" && ditto -c -k --keepParent apple-device-mcp "$OUT/apple-device-mcp-$VERSION-macos-universal.zip")
+ZIPDIR="$STAGE/zip"
+mkdir -p "$ZIPDIR"
+cp "$ROOT/usr/local/bin/apple-device-mcp" "$DOC/LICENSE" "$DOC/NOTICE.md" "$ZIPDIR/"
+(cd "$ZIPDIR" && zip -q -y "$OUT/apple-device-mcp-$VERSION-macos-universal.zip" apple-device-mcp LICENSE NOTICE.md)
 rm -rf "$STAGE"
 ls -l "$OUT"

@@ -1,7 +1,7 @@
 # PyInstaller spec: one folder holding two programs that share a Python runtime.
-#   appletv-mcp   the MCP server (MIT). Never imports pymobiledevice3.
-#   atv-devtools  helper for screenshots/recording (GPL-3.0-or-later, uses pymobiledevice3),
-#                 started by appletv-mcp as a separate process.
+#   appletv-mcp   the MCP server (Apache-2.0). Never imports pymobiledevice3.
+#   atv-devtools  developer-services helper (GPL-3.0-or-later as built, since it includes
+#                 pymobiledevice3), started by appletv-mcp and apple-device-mcp as a separate process.
 # Build from Servers/AppleTV/packaging:  pyinstaller --noconfirm --clean appletv-mcp.spec
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 

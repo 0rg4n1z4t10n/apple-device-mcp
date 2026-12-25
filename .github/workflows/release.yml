@@ -40,8 +40,16 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       mode: build
 
-  # The simulator and Xcode 27 checks don't run here: they ran on the branch push that brought
-  # this code (apple-device-mcp.yml), and they make no release file.
+  # The simulator and Xcode 27 checks run once per release, beside the build, and only when the
+  # server's code changed since the last release. They make no release file, so the release
+  # doesn't wait for them.
+  simulators:
+    name: Simulator checks
+    needs: [version]
+    uses: ./.github/workflows/apple-device-mcp.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      mode: tests
 
   release:
     name: Publish release

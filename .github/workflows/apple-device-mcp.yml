@@ -74,10 +74,11 @@ jobs:
           echo "Changed:"; printf '  %s\n' $files
           has() { printf '%s\n' "$files" | grep -Eq "$1" && echo true || echo false; }
           wf=$(has '^\.github/workflows/(apple-device-mcp|appletv-mcp)\.yml$')
-          [ "$wf" = true ] && all "workflow changed"
+          # A release's simulator checks go by the server's code alone, so a workflow change doesn't take Macs for them.
+          [ "$wf" = true ] && [ "$MODE" != tests ] && all "workflow changed"
           appletv=$(has '^Servers/AppleTV/')
           tunnel=$(has '^Tunnel/')
-          wda=$(has '^Servers/AppleDevices/scripts/(build|resign)-wda\.sh$')
+          wda=$(has '^Servers/AppleDevices/(scripts/(build|resign)-wda\.sh|wda-version\.txt)$')
           code=$(has '^Servers/AppleDevices/(Sources|Tests|CameraHelper|Package\.(swift|resolved)|scripts/)')
           notices=$(has '^(LICENSE|NOTICE\.md)$')
           # The package holds the server, the Apple TV helper and the tunnel: any of them rebuilds it.
@@ -255,7 +256,7 @@ jobs:
       - id: tag
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "tag=$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+        run: echo "tag=$(tr -d '[:space:]' < Servers/AppleDevices/wda-version.txt)" >> "$GITHUB_OUTPUT"
       - id: ios
         uses: actions/cache/restore@v4
         with:
@@ -357,11 +358,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch WebDriverAgent source (latest release)
+      - name: Fetch WebDriverAgent source (pinned release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)"
+          tag="$(tr -d '[:space:]' < Servers/AppleDevices/wda-version.txt)"
           git clone --depth 1 --branch "$tag" https://github.com/appium/WebDriverAgent.git "$RUNNER_TEMP/WebDriverAgent"
 
       - name: Boot a simulator
@@ -406,11 +407,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch WebDriverAgent source (latest release)
+      - name: Fetch WebDriverAgent source (pinned release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$(gh api repos/appium/WebDriverAgent/releases/latest --jq .tag_name)"
+          tag="$(tr -d '[:space:]' < Servers/AppleDevices/wda-version.txt)"
           git clone --depth 1 --branch "$tag" https://github.com/appium/WebDriverAgent.git "$RUNNER_TEMP/WebDriverAgent"
 
       - name: Boot an Apple TV simulator
